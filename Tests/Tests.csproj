@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\AuctionData.cs" Link="AuctionData.cs" />
+    <Compile Include="..\ItemIconRenderer.cs" Link="ItemIconRenderer.cs" />
+    <Compile Include="..\FlashyDyeClock.cs" Link="FlashyDyeClock.cs" />
+    <Compile Include="..\Discovery.cs" Link="Discovery.cs" />
+    <EmbeddedResource Include="..\ManualFormNames.json" LogicalName="ManualFormNames.json" />
+  </ItemGroup>
+</Project>
