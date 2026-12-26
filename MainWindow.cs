@@ -287,6 +287,7 @@ internal sealed partial class MainWindow : Window
         System.Windows.Automation.AutomationProperties.SetName(filter, "Search characters");
         leftHeader.Children.Add(filter);
         characterList.ItemTemplate = CharacterTemplate();
+        EnableCharacterSorting();
         left.Children.Add(characterList);
         filter.TextChanged += (_, _) => RenderCharacters();
         characterList.SelectionChanged += CharacterSelectionChanged;
@@ -1118,14 +1119,82 @@ internal sealed partial class MainWindow : Window
         Alert(true, string.Join(" ", messages));
     }
 
+    private void EnableCharacterSorting()
+    {
+        characterList.AllowDrop = true;
+        characterList.ToolTip = "Drag characters to reorder, or press Alt+Up or Alt+Down.";
+        Point start = default;
+        Scope? pending = null, dragging = null;
+        Scope? Row(object source) => source is DependencyObject child &&
+            ItemsControl.ContainerFromElement(characterList, child) is ListBoxItem row
+                ? row.Content as Scope : null;
+
+        void Move(Scope source, Scope target)
+        {
+            var previous = settings.SidebarOrder;
+            settings.SidebarOrder = settings.MoveCharacter(characterList.Items.Cast<Scope>().Select(x => x.Id), source.Id, target.Id);
+            if (previous == settings.SidebarOrder) return;
+            if (!SaveSettings()) { settings.SidebarOrder = previous; return; }
+            RenderCharacters();
+            if (characterList.SelectedItem is Scope selected)
+                characterList.ScrollIntoView(selected);
+        }
+
+        characterList.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            start = e.GetPosition(characterList);
+            pending = Row(e.OriginalSource);
+        };
+        characterList.PreviewMouseLeftButtonUp += (_, _) => pending = null;
+        characterList.PreviewMouseMove += (_, e) =>
+        {
+            if (pending is not { Id.Length: > 0 } source ||
+                e.LeftButton != System.Windows.Input.MouseButtonState.Pressed) return;
+            var delta = e.GetPosition(characterList) - start;
+            if (Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance &&
+                Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance) return;
+            pending = null;
+            dragging = source;
+            try { DragDrop.DoDragDrop(characterList, new DataObject("MabiStonks.Sidebar", source.Id), DragDropEffects.Move); }
+            finally { dragging = null; }
+        };
+        characterList.DragOver += (_, e) =>
+        {
+            e.Effects = Row(e.OriginalSource) is { Id.Length: > 0 } && dragging != null
+                ? DragDropEffects.Move : DragDropEffects.None;
+            e.Handled = true;
+        };
+        characterList.Drop += (_, e) =>
+        {
+            if (Row(e.OriginalSource) is Scope target && dragging is Scope source)
+                Move(source, target);
+            e.Handled = true;
+        };
+        characterList.PreviewKeyDown += (_, e) =>
+        {
+            if (System.Windows.Input.Keyboard.Modifiers != System.Windows.Input.ModifierKeys.Alt ||
+                characterList.SelectedItem is not Scope source) return;
+            int step = e.SystemKey switch { System.Windows.Input.Key.Up => -1, System.Windows.Input.Key.Down => 1, _ => 0 };
+            int index = characterList.SelectedIndex + step;
+            if (step == 0 || index <= 0 || index >= characterList.Items.Count) return;
+            e.Handled = true;
+            Move(source, (Scope)characterList.Items[index]);
+        };
+    }
+
     private void RenderCharacters()
     {
         var search = filter.Text.Trim();
+        var ranks = new Dictionary<string, int>();
+        foreach (var id in settings.SidebarOrder ?? [])
+            if (!string.IsNullOrEmpty(id)) ranks.TryAdd(id, ranks.Count);
         var options = new List<Scope> { new("", "All") };
         var now = DateTimeOffset.UtcNow;
         options.AddRange(characters.Where(x => search.Length == 0 ? AuctionOwner(x.Key) == x.Key && TracksAuction(x.Key) :
                      x.Value.Contains(search, StringComparison.OrdinalIgnoreCase) || x.Key.Contains(search, StringComparison.OrdinalIgnoreCase))
-                     .InCharacterOrder(x => x.Value).ThenBy(x => x.Key, StringComparer.Ordinal).Take(300)
+                     .OrderBy(x => ranks.GetValueOrDefault(x.Key, int.MaxValue))
+                     .ThenBy(x => CharacterDisplayOrder.Rank(x.Value)).ThenBy(x => x.Value, StringComparer.OrdinalIgnoreCase)
+                     .ThenBy(x => x.Key, StringComparer.Ordinal).Take(300)
                      .Select(x => new Scope(x.Key, x.Value,
                          AuctionData.HasExpiredListing(snapshots.GetValueOrDefault(x.Key) ?? [], now),
                          unhandledSales.GetValueOrDefault(x.Key))));

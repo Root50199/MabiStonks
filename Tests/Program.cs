@@ -19,6 +19,12 @@ static void CheckUiEncoding([System.Runtime.CompilerServices.CallerFilePath] str
     }
 }
 CheckUiEncoding();
+var sidebarSettings = new Settings();
+sidebarSettings.SidebarOrder = sidebarSettings.MoveCharacter(["", "a", "b", "c"], "c", "a");
+Check(sidebarSettings.SidebarOrder.SequenceEqual(["c", "a", "b"]), "drag upward");
+sidebarSettings = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(sidebarSettings))!;
+Check(sidebarSettings.MoveCharacter(["", "c", "b"], "c", "b").SequenceEqual(["b", "a", "c"]), "filtered drag preserves hidden positions");
+Check(sidebarSettings.MoveCharacter(["", "c", "a", "b"], "c", "").SequenceEqual(["c", "a", "b"]), "All stays pinned");
 
 var galleryTest = Directory.CreateTempSubdirectory("StonksGallery-");
 try

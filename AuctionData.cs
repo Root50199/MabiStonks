@@ -22,6 +22,21 @@ internal static class LocalClock
 internal sealed class Settings
 {
     public string ApiUrl { get; set; } = "http://127.0.0.1:18317";
+    public List<string> SidebarOrder { get; set; } = [];
+
+    internal List<string> MoveCharacter(IEnumerable<string> visible, string source, string target)
+    {
+        var rows = visible.Where(id => id.Length > 0).Distinct().ToList();
+        int from = rows.IndexOf(source), to = rows.IndexOf(target);
+        if (from < 0 || to < 0 || from == to) return SidebarOrder;
+        var shown = rows.ToHashSet();
+        var order = (SidebarOrder ?? []).Concat(rows).Distinct().ToList();
+        rows.RemoveAt(from);
+        rows.Insert(to, source);
+        int index = 0;
+        return order.Select(id => shown.Contains(id) ? rows[index++] : id).ToList();
+    }
+
     public HashSet<string> Tracked { get; set; } = [];
     public Dictionary<string, string> CharacterNames { get; set; } = [];
     public bool Initialized { get; set; }
