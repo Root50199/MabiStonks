@@ -103,11 +103,10 @@ internal sealed partial class MainWindow : Window
         {
             Directory.CreateDirectory(directory);
             settings = Load<Settings>("settings.json") ?? new Settings();
-            var defaultCageSound = Path.Combine(directory, "SoundGallery", "Fynni Gem spawn.wav");
-            if (settings.FynnSound == null && File.Exists(defaultCageSound))
+            try { settings.InstallFynnSound(directory); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                settings.FynnSound = defaultCageSound;
-                settings.FynnAlert = "Sound";
+                status.Text = "Could not install the Fynni Gem sound. " + ex.Message;
             }
             archive = Load<Archive>("archive.json") ?? new Archive();
         }

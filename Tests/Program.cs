@@ -20,6 +20,25 @@ static void CheckUiEncoding([System.Runtime.CompilerServices.CallerFilePath] str
 }
 CheckUiEncoding();
 
+var galleryTest = Directory.CreateTempSubdirectory("StonksGallery-");
+try
+{
+    var fresh = new Settings();
+    fresh.InstallFynnSound(galleryTest.FullName);
+    var sound = File.ReadAllBytes(fresh.FynnSound!);
+    Check(fresh.FynnAlert == "Sound" && sound.Length > 44 && sound.AsSpan(0, 4).SequenceEqual("RIFF"u8),
+        "Install the bundled Fynn alert on first run");
+    var custom = new Settings { FynnAlert = "Speech", FynnSound = "custom.wav" };
+    File.WriteAllText(fresh.FynnSound!, "existing");
+    custom.InstallFynnSound(galleryTest.FullName);
+    Check(custom.FynnAlert == "Speech" && custom.FynnSound == "custom.wav" && File.ReadAllText(fresh.FynnSound!) == "existing",
+        "Preserve custom alerts and existing gallery files");
+    var muted = new Settings { FynnAlert = "Off" };
+    muted.InstallFynnSound(galleryTest.FullName);
+    Check(muted.FynnAlert == "Off", "Keep disabled reminders off");
+}
+finally { galleryTest.Delete(true); }
+
 var harvest = new HarvestReminder();
 var harvestTime = DateTimeOffset.Parse("2026-12-26T12:00:00Z");
 var ripe = JsonNode.Parse("""{"At":"2026-12-26T10:00:00Z","Cages":[{"Ready":"2026-12-26T12:00:00Z"},{"Ready":"2026-12-26T14:00:00Z"},{},{"Ready":"0001-01-01T00:00:00Z"}]}""");

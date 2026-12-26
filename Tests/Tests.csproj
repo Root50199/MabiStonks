@@ -10,6 +10,7 @@
     <Compile Include="..\ItemIconRenderer.cs" Link="ItemIconRenderer.cs" />
     <Compile Include="..\FlashyDyeClock.cs" Link="FlashyDyeClock.cs" />
     <Compile Include="..\Discovery.cs" Link="Discovery.cs" />
+    <EmbeddedResource Include="../Assets/FynniGem.wav" LogicalName="MabiStonks.FynniGem.wav" />
     <EmbeddedResource Include="..\ManualFormNames.json" LogicalName="ManualFormNames.json" />
   </ItemGroup>
 </Project>

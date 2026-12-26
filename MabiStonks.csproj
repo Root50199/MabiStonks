@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
     <IncludeAllContentForSelfExtract Condition="'$(PublishSingleFile)' == 'true'">true</IncludeAllContentForSelfExtract>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net11.0-windows</TargetFramework>
@@ -14,6 +14,7 @@
     <Compile Remove="Tests\**\*.cs" />
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
+    <EmbeddedResource Include="Assets/FynniGem.wav" LogicalName="MabiStonks.FynniGem.wav" />
     <EmbeddedResource Include="ManualFormNames.json" LogicalName="ManualFormNames.json" />
     <Resource Include="Assets\Icon_Currency_Gold.png" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />

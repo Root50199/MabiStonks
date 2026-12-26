@@ -1,3 +1,4 @@
+using System.IO;
 using System.Globalization;
 using System.Net.Http;
 using System.ComponentModel;
@@ -27,7 +28,27 @@ internal sealed class Settings
     public string ExpiryAlert { get; set; } = "Speech";
     public bool ItemExpiryAlert { get; set; } = true;
     public string NotificationAlert { get; set; } = "Speech";
-    public string FynnAlert { get; set; } = "Off";
+    public string FynnAlert { get; set; } = "Sound";
+
+    internal void InstallFynnSound(string directory)
+    {
+        var gallery = Path.Combine(directory, "SoundGallery");
+        var path = Path.Combine(gallery, "Fynni Gem spawn.wav");
+        if (!File.Exists(path))
+        {
+            Directory.CreateDirectory(gallery);
+            using var source = typeof(Settings).Assembly.GetManifestResourceStream("MabiStonks.FynniGem.wav")
+                ?? throw new IOException("Missing bundled Fynni Gem sound.");
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var output = File.Open(temp, FileMode.CreateNew, FileAccess.Write)) source.CopyTo(output);
+                File.Move(temp, path);
+            }
+            finally { File.Delete(temp); }
+        }
+        FynnSound ??= path;
+    }
     public int ExpiryVolume { get; set; } = 100;
     public int SaleVolume { get; set; } = 100;
     public int FynnVolume { get; set; } = 100;

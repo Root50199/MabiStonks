@@ -20,6 +20,7 @@ archive.json
 fynn-history*
 SoundGallery/
 *.wav
+!Assets/FynniGem.wav
 *.bak
 *.tmp
 *.rollback.*
