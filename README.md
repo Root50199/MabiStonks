@@ -1,13 +1,20 @@
 # MabiStonks
 
-Track your Mabinogi auction listings, sales, and income across characters. Search observed inventories and see which listings are close to expiring.
+Track Mabinogi auctions, sales and gold across your characters. Search inventories, check Fynn cages and get reminders while you play.
 
 ## Get started
 
-1. Start Airgetlam capture and open **MabiStonks.exe**.
-2. Launch through Nuadha to use its selected server, or enter the Airgetlam URL and click **Connect**. The local WSL viewer uses `http://127.0.0.1:18317`.
-3. Open your listings in the game, then select a tracked character or **All**.
+1. Open [Nuadha](https://github.com/Root50199/Nuadha/releases/latest) and make sure Airgetlam is capturing.
+2. Find **MabiStonks**, click **Install**, then **Launch**.
+3. Log into Mabinogi and open your Auction House listings. In MabiStonks, select a character or **All**.
 
-The app shows the last listings Airgetlam observed. Sales can be missing during gaps in capture. Countdown estimates need the server time zone configured in Airgetlam.
+Already using Airgetlam? You can [download MabiStonks.exe](https://github.com/Root50199/MabiStonks/releases/latest/download/MabiStonks.exe) for 64-bit Windows and run it directly. Use the gear to change the connection.
 
-Requires Windows and the .NET 11 Desktop Runtime. To build with the .NET 11 SDK, run `dotnet build MabiStonks.csproj -c Release`.
+## Tips
+
+- **Sales history** shows recorded sale prices before fees. Gaps in capture can leave sales missing.
+- **Inventory Search** includes pets and banks. Open your bank in game to refresh its contents.
+- **Fynn** shows cage timers. Visit each character's homestead to refresh them.
+- **Alerts** lets you choose speech or a sound for sales, expiry and ready cages. Set the volume and click **Test**. Minimize MabiStonks to keep reminders running.
+
+Your settings and sales history stay on this PC. MabiStonks reads game data from your selected Airgetlam server. Only connect to a server you trust.

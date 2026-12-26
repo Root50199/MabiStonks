@@ -47,7 +47,8 @@ internal sealed partial class MainWindow
         Content = "Auction listings only", Margin = new Thickness(6),
         Foreground = System.Windows.Media.Brushes.White
     };
-    private string auctionTimezone = "", expirySignature = "";
+    private string auctionTimezone = "";
+    private (string, string, string, string, string, DateTimeOffset, CompactItem?)[]? expirySignature;
 
     private void AddExpiringTab(TabControl tabs)
     {
@@ -133,10 +134,10 @@ internal sealed partial class MainWindow
         var rows = items
             .Where(row => row.ExpiresAt > now).OrderBy(row => row.ExpiresAt)
             .ThenBy(row => CharacterDisplayOrder.Rank(row.Character)).ThenBy(row => row.Item).ToArray();
-        string signature = JsonSerializer.Serialize(rows);
-        if (expirySignature != signature)
+        var signature = rows.Select(x => (x.CharacterId, x.Character, x.Item, x.Quantity, x.Location, x.ExpiresAt, x.Preview));
+        if (expirySignature?.SequenceEqual(signature) != true)
         {
-            expirySignature = signature;
+            expirySignature = signature.ToArray();
             var sort = expiringItems.Items.SortDescriptions.ToArray();
             expiringItems.ItemsSource = rows;
             foreach (var order in sort) expiringItems.Items.SortDescriptions.Add(order);

@@ -1,3 +1,5 @@
+using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
 using System.IO;
 using System.Net.Http;
 using System.Net.NetworkInformation;
@@ -28,6 +30,12 @@ internal sealed partial class MainWindow : Window
     private readonly Dictionary<string, List<Listing>> snapshots = [];
     private readonly Dictionary<string, bool> unhandledSales = [];
     private readonly Dictionary<string, string> snapshotWarnings = [];
+    private readonly WrapPanel connection = new();
+    private readonly System.Windows.Shapes.Ellipse connectionDot = new()
+    {
+        Width = 12, Height = 12, Margin = new Thickness(10, 0, 0, 0),
+        Fill = Brushes.SlateGray, ToolTip = "Checking Airgetlam"
+    };
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(5) };
     private readonly TextBlock summary = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(5) };
     private readonly TextBox api = new() { Width = 260, Margin = new Thickness(4) };
@@ -49,15 +57,23 @@ internal sealed partial class MainWindow : Window
     private readonly MediaPlayer player = new();
     private readonly HashSet<string> sessionBaselines = [];
     private readonly HashSet<string> seenNotifications = [];
-    private readonly Queue<string> soundQueue = [];
+    private readonly Queue<(string Path, string Category, bool Speech)> soundQueue = [];
+    private string? playingCategory;
+    private bool volumeChanged;
     private readonly CombatTracker combat = new();
     private readonly DeferredAlerts deferredAlerts = new();
     private readonly Dictionary<string, (string CharacterId, CancellationTokenSource Cancellation)> combatStreams = [];
     private readonly Dictionary<(string Key, bool Item), (Listing Listing, DateTimeOffset ObservedAt)> pendingExpiries = [];
     private Settings settings = new();
     private Archive archive = new();
-    private object? voice;
-    private string characterSignature = "", selectedCharacter = "", listingSignature = "", salesSignature = "";
+    private WasapiOut? speechOutput;
+    private VolumeSampleProvider? speechGain;
+    private RawSourceWaveStream? speechInput;
+    private string selectedCharacter = "";
+    private List<Scope>? characterSignature;
+    // Snapshot mutable values without serializing or duplicating raw item data.
+    private (string, string, string, string, string)[]? listingSignature;
+    private (string, string, string, string, string, string, string, bool, int?)[]? salesSignature;
     private bool polling, ready, finding, closed, updatingCharacters, soundPlaying, settingsDirty;
     private int connectionVersion;
     private AuctionAvailability auctionAvailability = new();
@@ -72,7 +88,7 @@ internal sealed partial class MainWindow : Window
     private DateTimeOffset nextAutomaticDiscovery;
     private sealed record Scope(string Id, string Label, bool HasExpiredListing = false, bool HasSale = false)
     {
-        public string ExpiredGlyph => HasExpiredListing ? "⌛" : "";
+        public string ExpiredGlyph => HasExpiredListing ? "\u231B" : "";
     }
 
     internal MainWindow()
@@ -87,6 +103,12 @@ internal sealed partial class MainWindow : Window
         {
             Directory.CreateDirectory(directory);
             settings = Load<Settings>("settings.json") ?? new Settings();
+            var defaultCageSound = Path.Combine(directory, "SoundGallery", "Fynni Gem spawn.wav");
+            if (settings.FynnSound == null && File.Exists(defaultCageSound))
+            {
+                settings.FynnSound = defaultCageSound;
+                settings.FynnAlert = "Sound";
+            }
             archive = Load<Archive>("archive.json") ?? new Archive();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -103,6 +125,7 @@ internal sealed partial class MainWindow : Window
         if (managedAddress != null) api.ToolTip = "Airgetlam source selected in Nuadha";
         expiryMode.SelectedItem = settings.ExpiryAlert;
         notificationMode.SelectedItem = settings.NotificationAlert;
+        fynnMode.SelectedItem = settings.FynnAlert;
         ShowSoundNames();
         ready = true;
         foreach (var id in settings.Tracked)
@@ -116,9 +139,11 @@ internal sealed partial class MainWindow : Window
         player.MediaFailed += (_, e) => { status.Text = "Sound playback failed: " + e.ErrorException.Message; PlayNextSound(); };
         timer.Tick += async (_, _) =>
         {
+            if (volumeChanged) { volumeChanged = false; SaveSettings(); }
             CheckExpiry();
             TickExpiringItems();
             FlushAlerts();
+            _ = CheckHarvestAsync();
             foreach (var listing in listings.Items.OfType<Listing>()) listing.UpdateRemaining();
             dailyIncome.RefreshDate();
             RenderCharacters();
@@ -126,7 +151,7 @@ internal sealed partial class MainWindow : Window
         };
         Loaded += async (_, _) => { timer.Start(); await Poll(); };
         Closing += (_, _) => SaveWindowPlacement();
-        Closed += (_, _) => { closed = true; timer.Stop(); StopCombatStreams(); eventHttp.Dispose(); http.Dispose(); player.Close(); };
+        Closed += (_, _) => { closed = true; timer.Stop(); StopCombatStreams(); eventHttp.Dispose(); http.Dispose(); player.Close(); StopSpeech(); };
     }
 
     private readonly TrayController tray;
@@ -216,13 +241,30 @@ internal sealed partial class MainWindow : Window
     private void BuildUi()
     {
         var root = new DockPanel { Margin = new Thickness(10) };
-        Content = root;
+
         var header = new StackPanel();
         DockPanel.SetDock(header, Dock.Top); root.Children.Add(header);
-        header.Children.Add(new TextBlock { Text = "MabiStonks", FontSize = 24, FontWeight = FontWeights.Bold, Margin = new Thickness(4) });
-        header.Children.Add(new TextBlock { Text = "Observed auction data can be stale or incomplete. Deadlines are estimates; sale history requires an observed auction snapshot.",
-            Foreground = Brushes.Khaki, Margin = new Thickness(4), TextWrapping = TextWrapping.Wrap });
-        var connection = new WrapPanel();
+        var heading = new TextBlock { Text = "MabiStonks", FontSize = 24, FontWeight = FontWeights.Bold, Margin = new Thickness(4) };
+        heading.Inlines.Add(new System.Windows.Documents.Run($"  ver. {typeof(MainWindow).Assembly.GetName().Version?.ToString(3)}")
+            { FontSize = 10, FontWeight = FontWeights.Normal, Foreground = System.Windows.Media.Brushes.LightSlateGray });
+        heading.Margin = new Thickness(0);
+        CompanionFrame.Apply(this, root, heading, connectionDot);
+        connection.Visibility = Visibility.Collapsed;
+        var notice = new DockPanel { Margin = new Thickness(0, -6, -4, 0) };
+        var gear = new Button
+        {
+            Content = "\uE713", ToolTip = "Connection settings", Width = 38, Height = 30,
+            FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 18,
+            Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Top
+        };
+        System.Windows.Automation.AutomationProperties.SetName(gear, "Connection settings");
+        System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(gear, true);
+        gear.Click += (_, _) => connection.Visibility =
+            connection.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        DockPanel.SetDock(gear, Dock.Right);
+        notice.Children.Add(gear);
+        header.Children.Add(notice);
+        notice.Children.Add(status);
         connection.Children.Add(new TextBlock { Text = "Airgetlam URL", VerticalAlignment = VerticalAlignment.Center });
         connection.Children.Add(api);
         connection.Children.Add(Button("Connect", Connect));
@@ -235,8 +277,6 @@ internal sealed partial class MainWindow : Window
             Connect();
         };
         header.Children.Add(connection);
-        header.Children.Add(status);
-        header.Children.Add(summary);
         var body = new DockPanel();
         root.Children.Add(body);
         var left = new DockPanel { Width = 245, Margin = new Thickness(0, 0, 8, 0) };
@@ -244,7 +284,7 @@ internal sealed partial class MainWindow : Window
         var leftHeader = new StackPanel();
         DockPanel.SetDock(leftHeader, Dock.Top); left.Children.Add(leftHeader);
         leftHeader.Children.Add(new TextBlock { Text = "Tracked characters", FontWeight = FontWeights.Bold, Margin = new Thickness(4) });
-        leftHeader.Children.Add(new TextBlock { Text = "Select a character or All. Search observed players to track another character.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4) });
+        leftHeader.Children.Add(new TextBlock { Text = "Select a character or All. Search players to track another character.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4) });
         System.Windows.Automation.AutomationProperties.SetName(filter, "Search characters");
         leftHeader.Children.Add(filter);
         characterList.ItemTemplate = CharacterTemplate();
@@ -268,6 +308,7 @@ internal sealed partial class MainWindow : Window
         tabs.Items.Add(new TabItem { Header = "Listings", Content = main });
         AddExpiringTab(tabs);
         AddAccountInventoryTab(tabs);
+        AddFynnTab(tabs);
         AddGoldPickupTab(tabs);
         var salePanel = new Grid();
         salePanel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(3, GridUnitType.Star) });
@@ -277,6 +318,8 @@ internal sealed partial class MainWindow : Window
         salePanel.Children.Add(sales);
         Grid.SetRow(saleDetail, 1); salePanel.Children.Add(saleDetail);
         var saleContent = new DockPanel();
+        DockPanel.SetDock(summary, Dock.Top);
+        saleContent.Children.Add(summary);
         AddListSearch<Sale>(saleContent, sales, "Search sales history",
             row => [row.Item, SaleItem(row).Id, row.Character, row.ListingId]);
         saleContent.Children.Add(salePanel);
@@ -307,12 +350,14 @@ internal sealed partial class MainWindow : Window
         itemExpiry.Unchecked += (_, _) => { settings.ItemExpiryAlert = false; if (ready) SaveSettings(); };
         alertPanel.Children.Add(itemExpiry);
         AddAlertRow(alertPanel, "Item sold", notificationMode, notificationSound, false);
-        alertPanel.Children.Add(new TextBlock { Text = "Sale alerts use live notifications and confirmed sold listings observed while Stonks is running. Expiry deadlines are estimates.",
+        alertPanel.Children.Add(new TextBlock { Text = "Sale alerts use live notifications and sales confirmed while Stonks is running. Expiry deadlines are estimates.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4) });
-        tabs.Items.Add(new TabItem { Header = "Alerts", Content = alertPanel });
+        AddHarvestControls(alertPanel);
+        tabs.Items.Add(new TabItem { Header = "Alerts", Content = new ScrollViewer
+            { Content = alertPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } });
         tabs.SelectionChanged += (_, e) =>
         {
-            if (!ReferenceEquals(e.Source, tabs) || tabs.SelectedItem == accountInventoryTab || tabs.SelectedItem == goldPickupTab ||
+            if (!ReferenceEquals(e.Source, tabs) || tabs.SelectedItem == fynnTab || tabs.SelectedItem == accountInventoryTab || tabs.SelectedItem == goldPickupTab ||
                 tabs.SelectedItem is TabItem { Header: "Alerts" }) return;
             RequestAuctionRefresh(selectedCharacter);
             _ = Poll();
@@ -336,8 +381,10 @@ internal sealed partial class MainWindow : Window
         rowStyle.Triggers.Add(ownUndercutting); listings.RowStyle = rowStyle;
         AddColumn(sales, "Character", nameof(Sale.Character));
         AddCompactItemColumn(sales, "Item", nameof(Sale.Item), 290, row => row is Sale sale ? SaleItem(sale) : null);
-        AddColumn(sales, "Sale value", nameof(Sale.TotalPrice));
-        AddColumn(sales, "First observed sold", nameof(Sale.ObservedAt), 220);
+        AddColumn(sales, "Sale value", nameof(Sale.DisplayTotalPrice), 145);
+        sales.Columns[^1].SortMemberPath = nameof(Sale.NumericTotalPrice);
+        AddColumn(sales, "Sale first seen", nameof(Sale.ObservedLocal), 220);
+        sales.Columns[^1].SortMemberPath = nameof(Sale.ObservedInstant);
         AddColumn(sales, "Listing ID", nameof(Sale.ListingId), 150);
         AddColumn(itemLeaderboard, "Rank", nameof(ItemIncome.Rank), 60);
         itemLeaderboard.CanUserReorderColumns = true;
@@ -345,13 +392,13 @@ internal sealed partial class MainWindow : Window
         AddCompactItemColumn(itemLeaderboard, "Item type", nameof(ItemIncome.Item), 300,
             row => row is ItemIncome item ? new CompactItem(item.ItemId, item.Item, "", item.IconColors, item.IconCategory) : null);
         itemLeaderboard.Columns.Add(new DataGridTextColumn { Header = "Total (g)",
-            Binding = new System.Windows.Data.Binding(nameof(ItemIncome.Total)) { StringFormat = "{0:N0}" }, Width = 180 });
+            Binding = new System.Windows.Data.Binding(nameof(ItemIncome.Total)) { ConverterCulture = System.Globalization.CultureInfo.InvariantCulture, StringFormat = "{0:N0}" }, Width = 180 });
         itemLeaderboard.Columns.Add(new DataGridTextColumn { Header = new TextBlock { Text = "Sold items",
                 ToolTip = "Known sold units, including verified partial quantities. Missing quantities are excluded." },
-            Binding = new System.Windows.Data.Binding(nameof(ItemIncome.SoldItems)) { StringFormat = "{0:N0}", TargetNullValue = "—" },
+            Binding = new System.Windows.Data.Binding(nameof(ItemIncome.SoldItems)) { StringFormat = "{0:N0}", TargetNullValue = "\u2014" },
             Width = 110 });
         itemLeaderboard.Columns.Add(new DataGridTextColumn { Header = "Average per unit (g)",
-            Binding = new System.Windows.Data.Binding(nameof(ItemIncome.AverageUnitPrice)) { StringFormat = "{0:N0}", TargetNullValue = "—" },
+            Binding = new System.Windows.Data.Binding(nameof(ItemIncome.AverageUnitPrice)) { ConverterCulture = System.Globalization.CultureInfo.InvariantCulture, StringFormat = "{0:N0}", TargetNullValue = "\u2014" },
             Width = 165 });
         var leaderboardColumns = new Dictionary<string, DataGridColumn>
         {
@@ -428,7 +475,7 @@ internal sealed partial class MainWindow : Window
         {
             Converter = new BooleanToVisibilityConverter()
         });
-        gold.SetValue(FrameworkElement.ToolTipProperty, "Uncollected sale or newer sale notification (last observed)");
+        gold.SetValue(FrameworkElement.ToolTipProperty, "Uncollected sale or newer sale notification (last seen)");
         gold.SetValue(FrameworkElement.WidthProperty, 16.0);
         gold.SetValue(FrameworkElement.HeightProperty, 16.0);
         gold.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
@@ -453,10 +500,45 @@ internal sealed partial class MainWindow : Window
         }));
         row.Children.Add(Button("Test", () => Alert(expiry, expiry ? "A listing has reached its estimated expiry." : "Character item sold.")));
         parent.Children.Add(row);
+        if (expiry) AddSoundVolume(parent, "Expiry", "Expiry", settings.ExpiryVolume, value => settings.ExpiryVolume = value);
+        else AddSoundVolume(parent, "Sale", "Item sold", settings.SaleVolume, value => settings.SaleVolume = value);
     }
+
+    private void AddSoundVolume(Panel parent, string category, string label, int initial, Action<int> save)
+    {
+        var level = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 3, 4, 8) };
+        var slider = new Slider { Minimum = 0, Maximum = 200, TickFrequency = 1, IsSnapToTickEnabled = true,
+            SmallChange = 1, LargeChange = 10, Width = 225, VerticalAlignment = VerticalAlignment.Center,
+            Value = Math.Clamp(initial, 0, 200), Margin = new Thickness(8, 0, 8, 0) };
+        System.Windows.Automation.AutomationProperties.SetName(slider, label + " volume");
+        var percent = new TextBlock { Text = $"{slider.Value:0}%", VerticalAlignment = VerticalAlignment.Center };
+        level.Children.Add(new TextBlock { Text = label + " volume", VerticalAlignment = VerticalAlignment.Center });
+        level.Children.Add(slider);
+        level.Children.Add(percent);
+        parent.Children.Add(level);
+        slider.ValueChanged += (_, _) =>
+        {
+            save((int)slider.Value);
+            percent.Text = $"{slider.Value:0}%";
+            if (playingCategory == category)
+            {
+                if (speechGain != null) speechGain.Volume = (float)(slider.Value / 100.0);
+                else player.Volume = slider.Value / 200.0;
+            }
+            volumeChanged = true;
+        };
+    }
+
+    private double SoundVolume(string category) => Math.Clamp(category switch
+    {
+        "Expiry" => settings.ExpiryVolume,
+        "Sale" => settings.SaleVolume,
+        _ => settings.FynnVolume
+    }, 0, 200) / 200.0;
 
     private void ShowSoundNames()
     {
+        fynnSound.Text = settings.FynnSound is null ? "No sound selected" : SoundGallery.Name(settings.FynnSound);
         expirySound.Text = settings.ExpirySound is null ? "No sound selected" : SoundGallery.Name(settings.ExpirySound);
         notificationSound.Text = settings.NotificationSound is null ? "No sound selected" : SoundGallery.Name(settings.NotificationSound);
     }
@@ -474,7 +556,7 @@ internal sealed partial class MainWindow : Window
         var mode = expiry ? settings.ExpiryAlert : settings.NotificationAlert;
         bool inCombat = combat.IsActive(DateTimeOffset.UtcNow);
         if (!expiry)
-            Companion.CompanionErrorTrace.Note("sale-alert", $"{message} Mode={mode}, deferred={mode != "Off" && inCombat}.");
+            Companion.CompanionErrorTrace.Note("sale-alert", $"Mode={mode}, deferred={mode != "Off" && inCombat}.");
         if (mode == "Off") return;
         if (inCombat)
         {
@@ -495,36 +577,105 @@ internal sealed partial class MainWindow : Window
     {
         var mode = expiry ? settings.ExpiryAlert : settings.NotificationAlert;
         var path = expiry ? settings.ExpirySound : settings.NotificationSound;
+        PlayAlert(mode, path, message, expiry ? "Expiry" : "Sale");
+    }
+
+    private void PlayAlert(string mode, string? path, string message, string category = "Fynn")
+    {
         try
         {
             if (mode == "Speech")
             {
-                var type = Type.GetTypeFromProgID("SAPI.SpVoice", true) ?? throw new InvalidOperationException("Windows speech is unavailable.");
-                voice ??= Activator.CreateInstance(type) ?? throw new InvalidOperationException("Could not initialize speech.");
-                type.InvokeMember("Speak", BindingFlags.InvokeMethod, null, voice, [speechNamePattern?.Replace(message, match => speechNames.GetValueOrDefault(match.Value, match.Value)) ?? message, 1]);
+                if (SoundVolume(category) == 0) return;
+                var text = speechNamePattern?.Replace(message, match => speechNames.GetValueOrDefault(match.Value, match.Value)) ?? message;
+                soundQueue.Enqueue((text, category, true));
+                if (!soundPlaying) PlayNextSound();
             }
             else if (mode == "Sound")
             {
                 if (path is null || !File.Exists(path)) throw new FileNotFoundException("Choose an existing sound in Alerts.");
-                soundQueue.Enqueue(path);
+                if (SoundVolume(category) == 0) return;
+                soundQueue.Enqueue((path, category, false));
                 if (!soundPlaying) PlayNextSound();
             }
         }
         catch (Exception ex) when (ex is COMException or InvalidOperationException or TargetInvocationException or TypeLoadException or IOException or ArgumentException)
         {
-            Companion.CompanionErrorTrace.Report("auction-alert-playback", ex, expiry ? "Expiry" : "Sale");
+            Companion.CompanionErrorTrace.Report("auction-alert-playback", ex, category);
             status.Text = "Alert failed: " + (ex.InnerException?.Message ?? ex.Message);
         }
     }
 
-    private void PlayNextSound()
+    internal static byte[] RenderSpeech(string text)
     {
+        dynamic? speaker = null, stream = null, format = null;
+        try
+        {
+            speaker = Activator.CreateInstance(Type.GetTypeFromProgID("SAPI.SpVoice", true)!)!;
+            stream = Activator.CreateInstance(Type.GetTypeFromProgID("SAPI.SpMemoryStream", true)!)!;
+            format = Activator.CreateInstance(Type.GetTypeFromProgID("SAPI.SpAudioFormat", true)!)!;
+            format.Type = 22; // SAFT22kHz16BitMono
+            stream.Format = format;
+            speaker.AllowAudioOutputFormatChangesOnNextSet = false;
+            speaker.AudioOutputStream = stream;
+            speaker.Speak(text, 16); // plain text
+            return (byte[])stream.GetData();
+        }
+        finally
+        {
+            foreach (object? instance in new object?[] { speaker, stream, format })
+                if (instance != null) Marshal.FinalReleaseComObject(instance);
+        }
+    }
+
+    private void StopSpeech()
+    {
+        var output = speechOutput;
+        speechOutput = null;
+        output?.Dispose();
+        speechInput?.Dispose();
+        speechInput = null;
+        speechGain = null;
+    }
+
+    private async void PlayNextSound()
+    {
+        StopSpeech();
+        if (closed) return;
+        playingCategory = null;
         player.Close();
         if (combat.IsActive(DateTimeOffset.UtcNow)) { soundPlaying = false; return; }
-        soundPlaying = soundQueue.TryDequeue(out var path);
+        soundPlaying = soundQueue.TryDequeue(out var sound);
         if (!soundPlaying) return;
-        try { player.Open(new Uri(path!)); player.Play(); }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or ArgumentException)
+        try
+        {
+            playingCategory = sound.Category;
+            if (sound.Speech)
+            {
+                var bytes = await Task.Run(() => RenderSpeech(sound.Path));
+                if (closed) return;
+                speechInput = new RawSourceWaveStream(new MemoryStream(bytes), new WaveFormat(22050, 16, 1));
+                speechGain = new VolumeSampleProvider(speechInput.ToSampleProvider())
+                    { Volume = (float)(SoundVolume(sound.Category) * 2) };
+                var output = speechOutput = new WasapiOut();
+                output.PlaybackStopped += (_, e) =>
+                {
+                    if (!ReferenceEquals(output, speechOutput) || closed) return;
+                    if (e.Exception != null) status.Text = "Speech failed: " + e.Exception.Message;
+                    PlayNextSound();
+                };
+                output.Init(speechGain.ToWaveProvider16());
+                output.Play();
+                return;
+            }
+            player.Open(new Uri(sound.Path));
+            // WPF defaults to 0.5, leaving headroom up to twice the original level.
+            player.Volume = SoundVolume(sound.Category);
+            player.Play();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or ArgumentException or COMException or
+            TargetInvocationException or TypeLoadException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or
+            NotSupportedException or InvalidCastException or IndexOutOfRangeException)
         { status.Text = "Alert failed: " + ex.Message; PlayNextSound(); }
     }
 
@@ -535,6 +686,8 @@ internal sealed partial class MainWindow : Window
             address.AbsolutePath != "/" || address.Query.Length != 0 || address.Fragment.Length != 0)
         { status.Text = "Enter an Airgetlam base URL, such as http://192.168.1.10:8318."; return; }
         connectionVersion++;
+        connectionDot.Fill = Brushes.SlateGray;
+        connectionDot.ToolTip = "Checking Airgetlam";
         speechNames.Clear();
         speechNamePattern = null;
         refreshAllAuctions = true;
@@ -542,6 +695,8 @@ internal sealed partial class MainWindow : Window
         nextClientDiscovery = nextCharacterCatalog = nextAuctionRetry = default;
         inventoryExpiries.Clear();
         ResetAccountInventory();
+        harvest.Reset();
+        nextHarvestCheck = default;
         auctionAvailability = new();
         auctionTimezone = "";
         nextExpiryPoll = default;
@@ -580,7 +735,7 @@ internal sealed partial class MainWindow : Window
                 }
                 catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException)
                 {
-                    Companion.CompanionErrorTrace.Report("discover-verify", ex, address.GetLeftPart(UriPartial.Authority));
+                    Companion.CompanionErrorTrace.Report("discover-verify", ex);
                     errors.Add($"{address}: {ex.Message}");
                 }
                 if (closed || version != connectionVersion || api.Text != originalInput) return;
@@ -596,6 +751,7 @@ internal sealed partial class MainWindow : Window
             else if (verified.Count > 1)
             {
                 discovered.ItemsSource = verified;
+                connection.Visibility = Visibility.Visible;
                 discovered.Visibility = Visibility.Visible;
                 status.Text = "Multiple Airgetlam services found. Select one in the list." + warnings;
             }
@@ -612,12 +768,16 @@ internal sealed partial class MainWindow : Window
         finally { finding = false; }
     }
 
-    private async Task<JsonNode> Get(string baseUrl, string path)
+    private async Task<T> ReadJson<T>(string baseUrl, string path) where T : class
     {
-        using var response = await http.GetAsync(baseUrl.TrimEnd('/') + path);
+        using var response = await http.GetAsync(baseUrl.TrimEnd('/') + path).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
-        return JsonNode.Parse(await response.Content.ReadAsStringAsync()) ?? throw new JsonException("Empty API response.");
+        using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+        return await JsonSerializer.DeserializeAsync<T>(stream).ConfigureAwait(false)
+            ?? throw new JsonException("Empty API response.");
     }
+
+    private Task<JsonNode> Get(string baseUrl, string path) => ReadJson<JsonNode>(baseUrl, path);
 
     private void StopCombatStreams()
     {
@@ -674,7 +834,7 @@ internal sealed partial class MainWindow : Window
                             if (kind is "gap" or "capture_started" or "overflow")
                             {
                                 Companion.CompanionErrorTrace.Note("auction-feed-recovery",
-                                    $"{kind} for capture client {clientId}. {AuctionData.Text(message?["error"])}");
+                                    kind ?? "unknown");
                                 QueueAuctionUpdate();
                                 continue;
                             }
@@ -741,7 +901,7 @@ internal sealed partial class MainWindow : Window
     {
         if (polling || !ready || closed) return;
         var now = DateTimeOffset.UtcNow;
-        bool inventoryRequested = accountInventoryTab?.IsSelected == true && now >= nextAccountInventoryPoll;
+        bool inventoryRequested = (accountInventoryTab?.IsSelected == true || fynnTab.IsSelected) && now >= nextAccountInventoryPoll;
         bool goldRequested = goldPickupTab?.IsSelected == true && now >= nextGoldPickupPoll;
         bool expiryRequested = expiringTab?.IsSelected == true && now >= nextExpiryPoll;
         bool auctionRequested = refreshAllAuctions || (auctionRefreshOwners.Count > 0 && now >= nextAuctionRetry);
@@ -758,15 +918,21 @@ internal sealed partial class MainWindow : Window
                 nextClientDiscovery = now.AddSeconds(5);
                 clients = await Get(baseUrl, "/api/v2/clients");
             }
-            JsonArray? players = null;
+            CatalogPlayer[]? players = null;
             if (now >= nextCharacterCatalog)
             {
                 nextCharacterCatalog = now.AddSeconds(60);
-                players = (await Get(baseUrl, "/api/v2/players")).AsArray();
+                players = await ReadJson<CatalogPlayer[]>(baseUrl, "/api/v2/players");
             }
             if (closed || version != connectionVersion) return;
             if (clients != null || players != null)
             {
+                if (connectionDot.Fill != Brushes.LightGreen)
+                {
+                    connectionDot.Fill = Brushes.LightGreen;
+                    connectionDot.ToolTip = "Airgetlam connected";
+                    status.Text = "";
+                }
                 var clientEntries = clients?["clients"]?.AsArray() ?? [];
                 AuctionData.UpdateCharacterNames(characters, players ?? [], clientEntries);
                 if (players != null)
@@ -774,10 +940,10 @@ internal sealed partial class MainWindow : Window
                     foreach (var id in auctionAvailability.UpdatePlayers(players))
                         if (settings.Tracked.Contains(id)) RequestAuctionRefresh(id);
                     speechNames.Clear();
-                    foreach (var player in players.OfType<JsonObject>())
+                    foreach (var player in players)
                     {
-                        string name = AuctionData.Text(player["name"]);
-                        string phonetics = AuctionData.Text(player["tts_phonetics"]);
+                        string name = player?.Name ?? "";
+                        string phonetics = player?.Phonetics ?? "";
                         if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(phonetics))
                             speechNames.TryAdd(name, phonetics);
                     }
@@ -864,7 +1030,8 @@ internal sealed partial class MainWindow : Window
             if (auctionRequests.Length > 0 && !SaveArchive()) return;
             if (auctionRequests.Length > 0)
             {
-                status.Text = errors.Count == 0 ? auctionAvailability.Summary(settings.Tracked.Count) :
+                if (errors.Count == 0) connectionDot.ToolTip = auctionAvailability.Summary(settings.Tracked.Count);
+                status.Text = errors.Count == 0 ? "" :
                     $"Auction refresh failed for {errors.Count}. {errors[0]}";
                 status.ToolTip = errors.Count == 0 ? null : string.Join(Environment.NewLine, errors);
             }
@@ -877,6 +1044,8 @@ internal sealed partial class MainWindow : Window
         {
             if (closed || version != connectionVersion) return;
             Companion.CompanionErrorTrace.Report("refresh", ex);
+            connectionDot.Fill = Brushes.LightSalmon;
+            connectionDot.ToolTip = "Airgetlam unavailable";
             status.Text = discovered.Visibility == Visibility.Visible
                 ? "Multiple Airgetlam services found. Select one in the list."
                 : "Airgetlam unavailable: " + ex.Message + (managedAddress == null ? ". Use Find on LAN or enter the server address." : ". Check the selected source in Nuadha.");
@@ -891,19 +1060,7 @@ internal sealed partial class MainWindow : Window
         finally { polling = false; }
     }
 
-    private bool ExpiryPlaybackBusy()
-    {
-        if (settings.ExpiryAlert == "Sound") return soundPlaying || soundQueue.Count > 0;
-        if (settings.ExpiryAlert != "Speech" || voice is null) return false;
-        try
-        {
-            return voice.GetType().InvokeMember("WaitUntilDone", BindingFlags.InvokeMethod, null, voice, [0]) is false;
-        }
-        catch (Exception ex) when (ex is COMException or TargetInvocationException or InvalidOperationException)
-        {
-            return false;
-        }
-    }
+    private bool ExpiryPlaybackBusy() => settings.ExpiryAlert != "Off" && (soundPlaying || soundQueue.Count > 0);
 
     private void CheckExpiry()
     {
@@ -973,8 +1130,8 @@ internal sealed partial class MainWindow : Window
                      .Select(x => new Scope(x.Key, x.Value,
                          AuctionData.HasExpiredListing(snapshots.GetValueOrDefault(x.Key) ?? [], now),
                          unhandledSales.GetValueOrDefault(x.Key))));
-        string signature = JsonSerializer.Serialize(options);
-        if (characterSignature == signature) return;
+        var signature = options;
+        if (characterSignature?.SequenceEqual(signature) == true) return;
         characterSignature = signature;
         updatingCharacters = true;
         characterList.ItemsSource = options;
@@ -1004,21 +1161,22 @@ internal sealed partial class MainWindow : Window
             .OrderBy(x => x.Status is "sold" or "expired" ? 0 : 1)
             .ThenBy(x => CharacterDisplayOrder.Rank(x.Character)).ThenBy(x => x.Character, StringComparer.OrdinalIgnoreCase)
             .ThenBy(x => x.Expires ?? DateTimeOffset.MaxValue).ThenBy(x => x.Item).ToList();
-        var nextListingSignature = JsonSerializer.Serialize(visible.Select(x => new { x.CharacterId, x.Character, x.Observed, x.StableRaw, x.Comparison }));
-        if (listingSignature != nextListingSignature)
+        var nextListingSignature = visible.Select(x => (x.CharacterId, x.Character, x.Observed, x.StableRaw, x.Comparison));
+        if (listingSignature?.SequenceEqual(nextListingSignature) != true)
         {
             var old = listings.SelectedItem as Listing;
-            listingSignature = nextListingSignature;
+            listingSignature = nextListingSignature.ToArray();
             listings.ItemsSource = visible;
             if (old != null) listings.SelectedItem = visible.FirstOrDefault(x => x.CharacterId == old.CharacterId && x.ListingId == old.ListingId);
         }
         var history = archive.Sales.Values.Where(x => TracksAuction(x.CharacterId) && (selected.Length == 0 || x.CharacterId == selected))
-            .OrderByDescending(x => x.ObservedAt).ToList();
-        var nextSalesSignature = JsonSerializer.Serialize(history);
-        if (salesSignature != nextSalesSignature)
+            .OrderByDescending(x => x.ObservedInstant).ToList();
+        var nextSalesSignature = history.Select(x => (x.CharacterId, x.Character, x.ListingId, x.Item,
+            x.TotalPrice, x.ObservedAt, x.Raw, x.PartiallySold, x.PartialSoldQuantity));
+        if (salesSignature?.SequenceEqual(nextSalesSignature) != true)
         {
             var old = sales.SelectedItem as Sale;
-            salesSignature = nextSalesSignature;
+            salesSignature = nextSalesSignature.ToArray();
             sales.ItemsSource = history;
             if (old != null) sales.SelectedItem = history.FirstOrDefault(x => x.CharacterId == old.CharacterId && x.ListingId == old.ListingId);
             var report = AuctionData.BuildIncomeReport(history, TimeZoneInfo.Local);
@@ -1026,14 +1184,14 @@ internal sealed partial class MainWindow : Window
             var itemSort = itemLeaderboard.Items.SortDescriptions.ToArray();
             itemLeaderboard.ItemsSource = report.Items;
             foreach (var sort in itemSort) itemLeaderboard.Items.SortDescriptions.Add(sort);
-            incomeSummary.Text = $"Lifetime known sale value  {report.Lifetime:N0}g";
-            incomeSummary.ToolTip = $"{report.UnknownPrices:N0} unknown prices, {report.UndatedSales:N0} undated sales. Dates reflect when sales were first observed in local time.";
-            itemSummary.Text = $"Ranked by known listing value · {report.UnknownQuantities:N0} sales have unknown quantities · {report.AverageExcluded:N0} sales excluded from unit averages\n" +
+            incomeSummary.Text = $"Lifetime known sale value  {GoldDisplay.Format(report.Lifetime)}g";
+            incomeSummary.ToolTip = $"{report.UnknownPrices:N0} unknown prices, {report.UndatedSales:N0} undated sales. Dates reflect when sales were first seen in local time.";
+            itemSummary.Text = $"Ranked by known sales value \u00B7 {report.UnknownQuantities:N0} sales have unknown quantities \u00B7 {report.AverageExcluded:N0} sales excluded from unit averages\n" +
                 "Items are grouped by name and ID. Averages exclude missing prices or quantities and partial sales. Click headers to sort; drag them to reorder columns.";
         }
         var warnings = snapshotWarnings.Where(x => TracksAuction(x.Key) && (selected.Length == 0 || x.Key == selected) && x.Value.Length > 0).Select(x => characters.GetValueOrDefault(x.Key, x.Key) + ": " + x.Value);
         int unknownPrices = history.Count(x => !System.Numerics.BigInteger.TryParse(x.TotalPrice, out _));
-        summary.Text = $"{history.Count:N0} observed sold listings · {AuctionData.Total(history):N0}g known listing value{(unknownPrices > 0 ? $" ({unknownPrices} unknown)" : "")} · {all.Count(x => x.Status == "listed" && (selected.Length == 0 || x.CharacterId == selected)):N0} last-observed active listings\n" +
-            "Values are listing prices, not necessarily net proceeds. Comparisons account for enchants but may include other variants. " + string.Join(" ", warnings);
+        summary.Text = $"{history.Count:N0} sales \u00B7 {GoldDisplay.Format(AuctionData.Total(history))}g known sales value{(unknownPrices > 0 ? $" ({unknownPrices} unknown)" : "")} \u00B7 {all.Count(x => x.Status == "listed" && (selected.Length == 0 || x.CharacterId == selected)):N0} active auctions\n" +
+            "Sale values are before fees. Comparisons account for enchants but may include other variants. " + string.Join(" ", warnings);
     }
 }

@@ -48,7 +48,7 @@ internal sealed class SoundCropWindow : Window
         Foreground = Brushes.White;
         Topmost = true;
         var root = new StackPanel { Margin = new Thickness(12) };
-        Content = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        CompanionFrame.Apply(this, new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         root.Children.Add(new TextBlock { Text = Path.GetFileName(source), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4) });
         root.Children.Add(details);
         root.Children.Add(form);

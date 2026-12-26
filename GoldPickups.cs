@@ -10,7 +10,7 @@ internal sealed partial class MainWindow
 {
     private sealed record GoldPickupRow(string Character, ulong Gold)
     {
-        public string Amount => Gold.ToString("N0");
+        public string Amount => GoldDisplay.Format(Gold);
     }
 
     private TabItem? goldPickupTab;
@@ -66,8 +66,8 @@ internal sealed partial class MainWindow
                     string name = AuctionData.Text(row["name"]);
                     return new GoldPickupRow(name.Length == 0 ? AuctionData.Text(row["character_id"]) : name,
                         ulong.Parse(AuctionData.Text(row["gold"]), System.Globalization.CultureInfo.InvariantCulture));
-                }).InCharacterOrder(row => row.Character).ToArray();
-            goldPickupTotal.Text = $"Lifetime gold picked up • {total:N0} g";
+                }).Where(row => row.Gold > 0).InCharacterOrder(row => row.Character).ToArray();
+            goldPickupTotal.Text = $"Lifetime gold picked up • {GoldDisplay.Format(total)} g";
             goldPickupStatus.Text = "Confirmed pickups recorded by Airgetlam.";
             if (goldPickupGrid.ItemsSource is GoldPickupRow[] old && old.SequenceEqual(rows)) return;
             var sort = goldPickupGrid.Items.SortDescriptions.ToArray();

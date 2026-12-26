@@ -27,7 +27,7 @@ internal static class CompanionErrorTrace
             if (last.TryGetValue(key, out var prior) && now - prior < TimeSpan.FromSeconds(15)) return;
             last[key] = now;
         }
-        Write(operation, detail, error.ToString());
+        Write(operation, detail, error.GetType().Name + " " + error.TargetSite?.Name);
     }
 
     internal static void Note(string operation, string detail) => Write(operation, detail, null);

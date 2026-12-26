@@ -259,7 +259,7 @@ internal sealed class SoundGalleryWindow : Window
         Foreground = Brushes.White;
         Topmost = true;
         var root = new DockPanel { Margin = new Thickness(12) };
-        Content = root;
+        CompanionFrame.Apply(this, root);
         var footer = new StackPanel();
         DockPanel.SetDock(footer, Dock.Bottom);
         footer.Children.Add(error);

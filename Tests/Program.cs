@@ -5,6 +5,44 @@ using System.Net;
 using System.Net.Sockets;
 using TuanTimer;
 
+static void CheckUiEncoding([System.Runtime.CompilerServices.CallerFilePath] string source = "")
+{
+    var root = Directory.GetParent(source)!.Parent!.FullName;
+    var utf8 = new UTF8Encoding(false, true);
+    foreach (var path in Directory.EnumerateFiles(root))
+    {
+        if (Path.GetExtension(path) is not (".cs" or ".xaml")) continue;
+        var text = utf8.GetString(File.ReadAllBytes(path));
+        Check(!System.Text.RegularExpressions.Regex.IsMatch(text,
+            """\uFFFD|\u00C2[\u0080-\u00BF]|\u00C3[\u0080-\u00BF]|\u00E2[\u0080-\u009F\u20AC\u0152]|" \?"|[}] \? [{]"""),
+            $"Possible damaged UI text in {Path.GetFileName(path)}. Check UTF-8 and use Unicode escapes for symbols.");
+    }
+}
+CheckUiEncoding();
+
+var harvest = new HarvestReminder();
+var harvestTime = DateTimeOffset.Parse("2026-12-26T12:00:00Z");
+var ripe = JsonNode.Parse("""{"At":"2026-12-26T10:00:00Z","Cages":[{"Ready":"2026-12-26T12:00:00Z"},{"Ready":"2026-12-26T14:00:00Z"},{},{"Ready":"0001-01-01T00:00:00Z"}]}""");
+var picked = JsonNode.Parse("""{"At":"2026-12-26T12:00:01Z","Cages":[]}""");
+Check(HarvestReminder.Ready(ripe, harvestTime.AddSeconds(-1)) == 0 &&
+    HarvestReminder.Ready(ripe, harvestTime) == 1, "Only ripe cages count");
+Check(HarvestReminder.Ready(HarvestReminder.Latest(picked, ripe), harvestTime) == 0, "Harvest replaces old snapshot");
+Check(harvest.Due(3, harvestTime, 5, false) && !harvest.Due(2, harvestTime.AddSeconds(299), 5, false) &&
+    harvest.Due(1, harvestTime.AddMinutes(5), 5, false), "One reminder per interval across cages");
+Check(!harvest.Due(0, harvestTime.AddMinutes(6), 5, false) &&
+    !harvest.Due(1, harvestTime.AddMinutes(7), 5, true) &&
+    harvest.Due(1, harvestTime.AddMinutes(8), 5, false), "Harvest resets and combat suppresses reminders");
+Console.WriteLine("Fynn reminder checks passed.");
+
+var sampleTime = new Sale { ObservedAt = "2026-12-17T19:54:25.8190425Z" };
+Check(sampleTime.ObservedLocal == new DateTimeOffset(2026,12,17,19,54,25,TimeSpan.Zero)
+    .ToLocalTime().ToString("MM/dd/yy h:mm:ss tt", System.Globalization.CultureInfo.InvariantCulture), "Local sale timestamp");
+Check(new Sale { ObservedAt = "2026-12-17T14:54:25.8190425-05:00" }.ObservedLocal == sampleTime.ObservedLocal, "Equivalent offsets");
+Check(new Sale { TotalPrice = "14999998" }.DisplayTotalPrice == "14,999,998", "Comma grouped sale");
+Check(new Sale { TotalPrice = "999" }.NumericTotalPrice < new Sale { TotalPrice = "1000" }.NumericTotalPrice, "Numeric sale sorting");
+Check(new Sale { TotalPrice = "" }.DisplayTotalPrice == "Unknown", "Missing price stays unknown");
+Check(new Sale().ObservedLocal == "Unknown", "Missing sale timestamp");
+
 static void Check(bool value, string message)
 {
     if (!value) throw new Exception(message);
@@ -19,7 +57,7 @@ Check(restoredSettings.WindowLeft == -200 && restoredSettings.WindowTop == 100 &
 var availability = new AuctionAvailability();
 var missingPlayer = new HttpRequestException("missing", null, HttpStatusCode.NotFound);
 Check(!availability.IsMissing("a", missingPlayer), "Do not hide 404s before a successful catalog read.");
-availability.UpdatePlayers(JsonNode.Parse("""[{"id":"known"}]""")!.AsArray());
+availability.UpdatePlayers(JsonSerializer.Deserialize<CatalogPlayer[]>("""[{"id":"known"}]""")!);
 Check(availability.IsMissing("a", missingPlayer) && !availability.IsMissing("known", missingPlayer) &&
     !availability.IsMissing("a", new HttpRequestException("outage", null, HttpStatusCode.ServiceUnavailable)),
     "Only a 404 for an absent player should wait for observation.");
@@ -28,15 +66,15 @@ availability.WaitFor("a");
 availability.WaitFor("b");
 Check(availability.Summary(19).Contains("2 of 19") && !availability.UpdatePlayers([]).Any(),
     "Missing characters should wait without repeated polling or duplicate warnings.");
-Check(availability.UpdatePlayers(JsonNode.Parse("""[{"id":"a"}]""")!.AsArray()).SequenceEqual(["a"]),
+Check(availability.UpdatePlayers(JsonSerializer.Deserialize<CatalogPlayer[]>("""[{"id":"a"}]""")!).SequenceEqual(["a"]),
     "Newly observed players should be retried automatically.");
 availability.Received("account", _ => "account");
 Check(!availability.Summary(19).Contains("waiting"), "Receiving the main should clear pending aliases.");
 var names = new Dictionary<string, string> { ["a"] = "a", ["b"] = "Old name", ["c"] = "Remembered" };
-var knownPlayers = JsonNode.Parse("""[{"id":"a","name":"Alice"},{"id":"b","name":"Bob"},{"id":"c","name":""}]""")!.AsArray();
+var knownPlayers = JsonSerializer.Deserialize<CatalogPlayer[]>("""[{"id":"a","name":"Alice","tts_phonetics":"Al","unused":{"value":1}},{"id":"b","name":"Bob"},{"id":"c","name":""}]""")!;
 var liveClients = JsonNode.Parse("""[{"character_id":"b","name":"Bobby"},{"character_id":"c","name":""}]""")!.AsArray();
 AuctionData.UpdateCharacterNames(names, knownPlayers, liveClients);
-Check(names["a"] == "Alice" && names["b"] == "Bobby" && names["c"] == "Remembered",
+Check(knownPlayers[0].Phonetics == "Al" && names["a"] == "Alice" && names["b"] == "Bobby" && names["c"] == "Remembered",
     "Airgetlam player names must replace ID placeholders; live names take precedence and empty names must not erase known ones.");
 var nameSettings = new Settings { Tracked = ["a", "b", "c"] };
 Check(AuctionData.RememberTrackedNames(nameSettings, names) && !AuctionData.RememberTrackedNames(nameSettings, names),

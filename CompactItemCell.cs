@@ -10,7 +10,7 @@ using TuanTimer;
 
 namespace Companion;
 
-internal sealed record CompactItem(string Id, string Name, string Quantity = "", string Colors = "", string Category = "", string CheckValue = "");
+internal sealed record CompactItem(string Id, string Name, string Quantity = "", string Colors = "", string Category = "", string CheckValue = "", ItemIcon? CurrencyIcon = null);
 
 internal sealed class CompactItemIcons(HttpClient http)
 {
@@ -22,6 +22,7 @@ internal sealed class CompactItemIcons(HttpClient http)
 
     internal Task<ItemIcon?> Load(string origin, CompactItem item)
     {
+        if (item.CurrencyIcon != null) return Task.FromResult<ItemIcon?>(item.CurrencyIcon);
         if (!uint.TryParse(item.Id, out uint number) || number == 0) return Task.FromResult<ItemIcon?>(null);
         ulong.TryParse(item.CheckValue, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out ulong checkValue);
         var key = (origin, item.Id, item.Colors, item.Category, checkValue);

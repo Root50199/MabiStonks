@@ -17,6 +17,14 @@ Tests/obj/
 settings.json
 window-size.json
 archive.json
+fynn-history*
+SoundGallery/
+*.wav
+*.bak
+*.tmp
+*.rollback.*
+*.dmp
+*.zip
 players.json
 game-state.json
 *.log

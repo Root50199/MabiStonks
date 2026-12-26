@@ -155,7 +155,7 @@ internal sealed class IncomeChart : FrameworkElement
         if (hoveredIndex == index) return;
         valueTip.IsOpen = false;
         hoveredIndex = index;
-        valueTip.Content = $"{firstDate.AddDays(index):D} · {dailyValues[index]:N0}g";
+        valueTip.Content = $"{firstDate.AddDays(index):MM/dd/yy} · {GoldDisplay.Format(dailyValues[index])}g";
         valueTip.IsOpen = true;
     }
 
@@ -166,10 +166,10 @@ internal sealed class IncomeChart : FrameworkElement
     }
 
     private double LeftMargin() => 34 + FormatText(GoldTickLabel(maximum)).Width;
-    private string DateLabel(int index) => firstDate.AddDays(index).ToString("d", CultureInfo.CurrentCulture);
+    private string DateLabel(int index) => firstDate.AddDays(index).ToString("MM/dd/yy", CultureInfo.InvariantCulture);
 
     private static string GoldTickLabel(BigInteger value) => value.IsZero ? "0" :
-        $"{value / GoldPerMillion:N0}M";
+        $"{GoldDisplay.Format(value / GoldPerMillion)}M";
 
     private FormattedText FormatText(string value) => new(value, CultureInfo.CurrentCulture,
         FlowDirection.LeftToRight, new Typeface("Segoe UI"), 12, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);

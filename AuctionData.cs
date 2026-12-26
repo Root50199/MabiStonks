@@ -7,15 +7,32 @@ using System.Text.Json.Nodes;
 
 namespace TuanTimer;
 
+internal sealed record CatalogPlayer(
+    [property: System.Text.Json.Serialization.JsonPropertyName("id")] string? Id,
+    [property: System.Text.Json.Serialization.JsonPropertyName("name")] string? Name,
+    [property: System.Text.Json.Serialization.JsonPropertyName("tts_phonetics")] string? Phonetics);
+
+internal static class LocalClock
+{
+    public static string Display(DateTimeOffset value) =>
+        value.ToLocalTime().ToString("MM/dd/yy h:mm:ss tt", CultureInfo.InvariantCulture);
+}
+
 internal sealed class Settings
 {
-    public string ApiUrl { get; set; } = "http://127.0.0.1:8318";
+    public string ApiUrl { get; set; } = "http://127.0.0.1:18317";
     public HashSet<string> Tracked { get; set; } = [];
     public Dictionary<string, string> CharacterNames { get; set; } = [];
     public bool Initialized { get; set; }
     public string ExpiryAlert { get; set; } = "Speech";
     public bool ItemExpiryAlert { get; set; } = true;
     public string NotificationAlert { get; set; } = "Speech";
+    public string FynnAlert { get; set; } = "Off";
+    public int ExpiryVolume { get; set; } = 100;
+    public int SaleVolume { get; set; } = 100;
+    public int FynnVolume { get; set; } = 100;
+    public int FynnMinutes { get; set; } = 5;
+    public string? FynnSound { get; set; }
     public string? ExpirySound { get; set; }
     public string? NotificationSound { get; set; }
     public double? WindowLeft { get; set; }
@@ -36,6 +53,11 @@ internal sealed class Archive
     public HashSet<string> BaselineCharacters { get; set; } = [];
 }
 
+internal static class GoldDisplay
+{
+    public static string Format(BigInteger value) => value.ToString("N0", CultureInfo.InvariantCulture);
+}
+
 internal sealed class Sale
 {
     public string CharacterId { get; set; } = "";
@@ -43,7 +65,16 @@ internal sealed class Sale
     public string ListingId { get; set; } = "";
     public string Item { get; set; } = "";
     public string TotalPrice { get; set; } = "0";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public BigInteger? NumericTotalPrice => BigInteger.TryParse(TotalPrice, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : null;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string DisplayTotalPrice => NumericTotalPrice is { } value ? GoldDisplay.Format(value) : "Unknown";
     public string ObservedAt { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTimeOffset? ObservedInstant => DateTimeOffset.TryParse(ObservedAt, CultureInfo.InvariantCulture,
+        DateTimeStyles.AssumeUniversal, out var instant) && instant != DateTimeOffset.MinValue ? instant : null;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string ObservedLocal => ObservedInstant is { } at ? LocalClock.Display(at) : "Unknown";
     public string Raw { get; set; } = "";
     public bool PartiallySold { get; set; }
     public int? PartialSoldQuantity { get; set; }
@@ -76,7 +107,7 @@ internal sealed class Listing : INotifyPropertyChanged
     public BigInteger NumericTotalPrice => BigInteger.TryParse(TotalPrice, out var value) ? value : -1;
     public string DisplayUnitPrice => "Per unit  " + FormatGold(UnitPrice);
     public string DisplayTotalPrice => "Total  " + FormatGold(TotalPrice);
-    public string ShortRemaining => Status != "listed" ? "—" : Expires is not { } deadline ? "Unknown" : ShortTime(deadline);
+    public string ShortRemaining => Status != "listed" ? "\u2014" : Expires is not { } deadline ? "Unknown" : ShortTime(deadline);
     public string ComparisonKey { get; init; } = "";
     public string Quantity { get; init; } = "";
     public string UnitPrice { get; init; } = "";
@@ -91,7 +122,7 @@ internal sealed class Listing : INotifyPropertyChanged
     public string StableRaw { get; init; } = "";
     public string Comparison { get; set; } = "";
     public string Remaining => Status == "expired" ? "Expired" : Expires is null ? TimerReason : FormatRemaining(Expires.Value);
-    public string Deadline => Expires?.ToLocalTime().ToString("g", CultureInfo.CurrentCulture) ?? "Unknown";
+    public string Deadline => Expires is { } end ? LocalClock.Display(end) : "Unknown";
     public string ItemRemaining => ItemExpires is null ? ItemExpiryReason : FormatRemaining(ItemExpires.Value);
     public void UpdateRemaining()
     {
@@ -99,7 +130,7 @@ internal sealed class Listing : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ItemRemaining)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShortRemaining)));
     }
-    private static string FormatGold(string raw) => BigInteger.TryParse(raw, out var gold) ? gold.ToString("N0", CultureInfo.CurrentCulture) + " Gold" : "Unknown";
+    private static string FormatGold(string raw) => BigInteger.TryParse(raw, out var gold) ? GoldDisplay.Format(gold) + " Gold" : "Unknown";
 
     private static string ShortTime(DateTimeOffset deadline)
     {
@@ -145,6 +176,36 @@ internal sealed class CombatTracker
     }
 }
 
+internal sealed class HarvestReminder
+{
+    private DateTimeOffset? last;
+    public void Reset() => last = null;
+
+    public static JsonNode? Latest(JsonNode? live, JsonNode? old) =>
+        Date(old?["At"]) > Date(live?["At"]) ? old : live;
+
+    private static DateTimeOffset Date(JsonNode? value) =>
+        DateTimeOffset.TryParse(value?.ToString(), out var at) ? at : default;
+
+    public static int Ready(JsonNode? state, DateTimeOffset now) =>
+        Date(state?["At"]) == default ? 0 : state?["Cages"]?.AsArray().Count(c =>
+            Date(c?["Ready"]) is var time && time != default && time <= now) ?? 0;
+
+    public bool Due(int count, DateTimeOffset now, int minutes, bool blocked)
+    {
+        if (count == 0) { Reset(); return false; }
+        if (blocked || last.HasValue && now < last.Value.AddMinutes(minutes)) return false;
+        last = now;
+        return true;
+    }
+    public DateTimeOffset NextCheck(DateTimeOffset now, int minutes)
+    {
+        var next = now.AddSeconds(30);
+        if (last.HasValue && last.Value.AddMinutes(minutes) is var due && due > now && due < next) return due;
+        return next;
+    }
+}
+
 internal sealed class DeferredAlerts
 {
     private readonly Queue<(bool Expiry, string Message)> pending = [];
@@ -165,9 +226,9 @@ internal sealed class AuctionAvailability
     private HashSet<string>? players;
     private readonly HashSet<string> waiting = new(StringComparer.Ordinal);
 
-    internal IEnumerable<string> UpdatePlayers(JsonArray catalog)
+    internal IEnumerable<string> UpdatePlayers(CatalogPlayer[] catalog)
     {
-        players = catalog.Select(p => AuctionData.Text(p?["id"])).ToHashSet(StringComparer.Ordinal);
+        players = catalog.Select(p => p?.Id ?? "").ToHashSet(StringComparer.Ordinal);
         return waiting.Where(players.Contains).ToArray();
     }
 
@@ -180,9 +241,9 @@ internal sealed class AuctionAvailability
 
     internal string Summary(int tracked)
     {
-        if (waiting.Count == 0) return $"Connected · auctions refreshed {DateTime.Now:T}";
+        if (waiting.Count == 0) return $"Connected \u00B7 auctions refreshed {LocalClock.Display(DateTimeOffset.Now)}";
         string label = tracked == 1 ? "character" : "characters";
-        return $"Connected · waiting for this server to observe {waiting.Count} of {tracked} tracked {label}. Auction history is preserved.";
+        return $"Connected \u00B7 waiting for this server to observe {waiting.Count} of {tracked} tracked {label}. Auction history is preserved.";
     }
 }
 
@@ -197,10 +258,10 @@ internal static class AuctionData
 
     internal static string Text(JsonNode? n) => n?.ToString() ?? "";
 
-    internal static void UpdateCharacterNames(Dictionary<string, string> names, JsonArray players, JsonArray clients)
+    internal static void UpdateCharacterNames(Dictionary<string, string> names, CatalogPlayer[] players, JsonArray clients)
     {
         foreach (var player in players)
-            UpdateCharacterName(names, Text(player?["id"]), Text(player?["name"]));
+            UpdateCharacterName(names, player?.Id ?? "", player?.Name ?? "");
         foreach (var client in clients)
             UpdateCharacterName(names, Text(client?["character_id"]), Text(client?["name"]));
     }

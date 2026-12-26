@@ -204,7 +204,7 @@ public sealed class ListingItemPresenter : Border
         string width = AuctionData.Text(meta?["width"]), height = AuctionData.Text(meta?["height"]);
         if (width.Length > 0 && height.Length > 0) facts.Add($"Inventory size  {width} × {height}");
         if (BigInteger.TryParse(AuctionData.Text(meta?["sell_price"]), out var sell))
-            facts.Add($"NPC sale value  {sell:N0} Gold");
+            facts.Add($"NPC sale value  {GoldDisplay.Format(sell)} Gold");
 
         var item = listing.CapturedItem;
         var options = item?["options"];
@@ -232,8 +232,8 @@ public sealed class ListingItemPresenter : Border
         if (listing.Expires.HasValue) Text("Listing deadline  " + listing.Deadline, Brushes.LightSlateGray);
         else if (listing.TimerReason.Length > 0) Text(listing.TimerReason, Brushes.LightSlateGray);
         if (DateTimeOffset.TryParse(listing.Observed, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var observed))
-            Text("Last observed  " + observed.ToLocalTime().ToString("g"), Brushes.LightSlateGray);
-        if (listing.ItemExpires.HasValue) Text("Item expiration  " + listing.ItemExpires.Value.ToLocalTime().ToString("g"), Brushes.LightGoldenrodYellow);
+            Text("Last observed  " + LocalClock.Display(observed), Brushes.LightSlateGray);
+        if (listing.ItemExpires.HasValue) Text("Item expiration  " + LocalClock.Display(listing.ItemExpires.Value), Brushes.LightGoldenrodYellow);
         if (listing.Comparison.Length > 0) Text(listing.Comparison, Brushes.LightGoldenrodYellow);
 
         void Stat(string label, JsonNode? value)
