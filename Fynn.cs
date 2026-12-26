@@ -56,6 +56,19 @@ internal sealed partial class MainWindow
         repeat.Children.Add(new TextBlock { Text = "Repeat every", Margin = new Thickness(4) });
         repeat.Children.Add(minutes);
         repeat.Children.Add(new TextBlock { Text = "minutes while any cage is ready. Reminders pause in combat.", Margin = new Thickness(4) });
+        var onlineOnly = new CheckBox { Content = "Only online characters", IsChecked = settings.FynnOnlineOnly,
+            Foreground = System.Windows.Media.Brushes.White, Margin = new Thickness(8, 4, 4, 4),
+            ToolTip = "Include only characters with an active Airgetlam client." };
+        onlineOnly.Click += (_, _) =>
+        {
+            settings.FynnOnlineOnly = onlineOnly.IsChecked == true;
+            SaveSettings();
+            harvest.Reset();
+            harvestStatus.Text = "";
+            nextHarvestCheck = default;
+            _ = CheckHarvestAsync();
+        };
+        repeat.Children.Add(onlineOnly);
         parent.Children.Add(repeat);
         parent.Children.Add(harvestStatus);
         fynnMode.SelectionChanged += (_, _) =>
@@ -79,12 +92,19 @@ internal sealed partial class MainWindow
         {
             var data = await Get(ServiceUrl, "/api/v2/inventory/owned?owners_only=true");
             if (closed || version != connectionVersion || settings.FynnAlert == "Off") return;
+            bool onlyOnline = settings.FynnOnlineOnly;
+            JsonArray? clients = null;
+            if (onlyOnline)
+            {
+                var response = await Get(ServiceUrl, "/api/v2/clients");
+                if (closed || version != connectionVersion || settings.FynnAlert == "Off" || !settings.FynnOnlineOnly) return;
+                clients = response["clients"]?.AsArray() ?? throw new System.Text.Json.JsonException("Online characters unavailable.");
+            }
             var owners = data["owners"]?.AsArray() ?? throw new System.Text.Json.JsonException("Cage data unavailable.");
             var path = Path.Combine(directory, "fynn-history.json");
             var history = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) : null;
             var now = DateTimeOffset.UtcNow;
-            int count = owners.OfType<JsonObject>().Where(o => AuctionData.Text(o["kind"]) == "character")
-                .Sum(o => HarvestReminder.Ready(HarvestReminder.Latest(o["fynn"], history?[AuctionData.Text(o["id"])]), now));
+            int count = HarvestReminder.CountReady(owners, history, now, clients);
             bool missingSound = settings.FynnAlert == "Sound" && !File.Exists(settings.FynnSound);
             harvestStatus.Text = missingSound ? "Choose a sound to enable reminders." : $"Cages ready for harvest: {count}";
             if (harvest.Due(count, now, settings.FynnMinutes, missingSound || combat.IsActive(now)))

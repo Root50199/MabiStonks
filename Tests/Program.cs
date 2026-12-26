@@ -42,6 +42,13 @@ finally { galleryTest.Delete(true); }
 var harvest = new HarvestReminder();
 var harvestTime = DateTimeOffset.Parse("2026-12-26T12:00:00Z");
 var ripe = JsonNode.Parse("""{"At":"2026-12-26T10:00:00Z","Cages":[{"Ready":"2026-12-26T12:00:00Z"},{"Ready":"2026-12-26T14:00:00Z"},{},{"Ready":"0001-01-01T00:00:00Z"}]}""");
+var cageOwners = JsonNode.Parse("""[{"kind":"character","id":"1"},{"kind":"character","id":"2"}]""")!.AsArray();
+var cageHistory = new JsonObject { ["1"] = ripe!.DeepClone(), ["2"] = ripe.DeepClone() };
+var cageClients = JsonNode.Parse("""[{"character_id":"1","active":true},{"character_id":"2","active":false}]""")!.AsArray();
+Check(HarvestReminder.CountReady(cageOwners, cageHistory, harvestTime, null) == 2 &&
+    HarvestReminder.CountReady(cageOwners, cageHistory, harvestTime, cageClients) == 1 &&
+    HarvestReminder.CountReady(cageOwners, cageHistory, harvestTime, new JsonArray()) == 0,
+    "Online cage reminders must exclude inactive and disconnected characters.");
 var picked = JsonNode.Parse("""{"At":"2026-12-26T12:00:01Z","Cages":[]}""");
 Check(HarvestReminder.Ready(ripe, harvestTime.AddSeconds(-1)) == 0 &&
     HarvestReminder.Ready(ripe, harvestTime) == 1, "Only ripe cages count");

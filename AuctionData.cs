@@ -52,6 +52,7 @@ internal sealed class Settings
     public int ExpiryVolume { get; set; } = 100;
     public int SaleVolume { get; set; } = 100;
     public int FynnVolume { get; set; } = 100;
+    public bool FynnOnlineOnly { get; set; }
     public int FynnMinutes { get; set; } = 5;
     public string? FynnSound { get; set; }
     public string? ExpirySound { get; set; }
@@ -207,6 +208,23 @@ internal sealed class HarvestReminder
 
     private static DateTimeOffset Date(JsonNode? value) =>
         DateTimeOffset.TryParse(value?.ToString(), out var at) ? at : default;
+
+    public static int CountReady(JsonArray owners, JsonNode? history, DateTimeOffset now, JsonArray? clients)
+    {
+        var online = clients?.OfType<JsonObject>()
+            .Where(c => c["active"]?.GetValue<bool>() == true)
+            .Select(c => AuctionData.Text(c["character_id"]))
+            .Where(id => id.Length > 0 && id != "0").ToHashSet();
+        int total = 0;
+        foreach (var owner in owners.OfType<JsonObject>())
+        {
+            if (AuctionData.Text(owner["kind"]) != "character") continue;
+            var id = AuctionData.Text(owner["id"]);
+            if (online != null && !online.Contains(id)) continue;
+            total += Ready(Latest(owner["fynn"], history?[id]), now);
+        }
+        return total;
+    }
 
     public static int Ready(JsonNode? state, DateTimeOffset now) =>
         Date(state?["At"]) == default ? 0 : state?["Cages"]?.AsArray().Count(c =>
