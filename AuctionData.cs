@@ -638,12 +638,7 @@ internal static class AuctionData
 
     internal static string ExpiryMessage(IReadOnlyList<Listing> batch)
     {
-        if (batch.Count == 1)
-        {
-            var row = batch[0];
-            return $"{row.Character}: {row.Item} " +
-                (row.Status == "expired" ? "expired." : "reached its estimated expiry.");
-        }
+        if (batch.Count == 1) return $"{batch[0].Character} listing expired.";
         string owners = string.Join(", ", batch.GroupBy(row => row.CharacterId)
             .Select(group => group.First().Character));
         return $"{batch.Count} auction listings reached expiry across {owners}.";

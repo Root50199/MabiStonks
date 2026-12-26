@@ -495,6 +495,9 @@ itemArchive.AlertedItemExpiries.Add("b:1");
 itemArchive = JsonSerializer.Deserialize<Archive>(JsonSerializer.Serialize(itemArchive))!;
 Check(AuctionData.DueItemExpiries(itemArchive, itemRows, now).Count == 0,
     "Item alerts must be deduplicated per character and listing across restarts.");
+foreach (var status in new[] { "listed", "expired" })
+    Check(AuctionData.ExpiryMessage([new Listing { Character = "Alice", Item = "Gem", Status = status }])
+        == "Alice listing expired.", "Single listing expiry speech must omit the item name.");
 Check(AuctionData.ExpiryMessage(new[]
 {
     new Listing { CharacterId = "a", Character = "Alice", Item = "Gem", Status = "expired" },
