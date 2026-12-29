@@ -176,8 +176,7 @@ internal sealed partial class MainWindow
                 AuctionData.Text(row["id"]), AuctionData.Text(row["name"]), AuctionData.Text(row["kind"]),
                 AuctionData.Text(row["complete"]) == "true", AuctionData.Text(row["baseline_at"]), AuctionData.Text(row["account"]),
                 AuctionData.Text(row["account_alias"])))
-                .Where(owner => owner.Kind != "companion" || owner.Baseline.Length > 0 ||
-                    !System.Text.RegularExpressions.Regex.IsMatch(owner.Name, @"\A0:[0-9A-Z]+\z"))
+                .Where(owner => AuctionData.IncludeInventoryOwner(owner.Kind, owner.Name, owner.Complete, owner.Baseline))
                 .InCharacterOrder(owner => owner.Account.Length == 0 ? owner.Name : owner.Account)
                 .ThenBy(owner => owner.Kind != "character").ThenBy(owner => owner.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
             var byId = owners.ToDictionary(owner => owner.Id);

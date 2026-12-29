@@ -80,6 +80,12 @@ static void Check(bool value, string message)
     if (!value) throw new Exception(message);
 }
 
+Check(!AuctionData.IncludeInventoryOwner("companion", "Whale999996", false, "") &&
+    !AuctionData.IncludeInventoryOwner("pet", "Whale999996", false, ""), "Bagless VIP whale is excluded");
+Check(AuctionData.IncludeInventoryOwner("character", "Whale999996", false, "") &&
+    AuctionData.IncludeInventoryOwner("companion", "Whale999995", false, "") &&
+    AuctionData.IncludeInventoryOwner("pet", "Whale999996", false, "2026-12-29T10:00:00Z"),
+    "Keep characters, other whales and recorded inventories");
 Check(AuctionData.NeverScanned("character", false, ""), "Roster-only character needs a scan");
 Check(!AuctionData.NeverScanned("character", false, "2026-12-29T10:00:00Z"), "Truncated scan is not missing");
 Check(!AuctionData.NeverScanned("character", true, ""), "Complete empty inventory is scanned");

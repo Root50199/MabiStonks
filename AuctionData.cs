@@ -303,6 +303,14 @@ internal sealed class AuctionAvailability
 
 internal static class AuctionData
 {
+    internal static bool IncludeInventoryOwner(string kind, string name, bool complete, string baseline)
+    {
+        if (complete || !string.IsNullOrWhiteSpace(baseline)) return true;
+        // The account roster has no bag flag. Keep the VIP exclusion specific to its generated name.
+        if (kind is "pet" or "companion" && name.Equals("Whale999996", StringComparison.OrdinalIgnoreCase)) return false;
+        return kind != "companion" || !System.Text.RegularExpressions.Regex.IsMatch(name, @"\A0:[0-9A-Z]+\z");
+    }
+
     internal static bool NeverScanned(string kind, bool complete, string baseline) =>
         kind != "bank" && !complete && string.IsNullOrWhiteSpace(baseline);
 
