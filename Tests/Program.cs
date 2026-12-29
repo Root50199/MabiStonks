@@ -83,8 +83,11 @@ static void Check(bool value, string message)
 Check(AuctionData.NeverScanned("character", false, ""), "Roster-only character needs a scan");
 Check(!AuctionData.NeverScanned("character", false, "2026-12-29T10:00:00Z"), "Truncated scan is not missing");
 Check(!AuctionData.NeverScanned("character", true, ""), "Complete empty inventory is scanned");
-Check(!AuctionData.NeverScanned("companion", false, "") && !AuctionData.NeverScanned("bank", false, ""),
-    "Other owners do not count as unscanned characters");
+Check(AuctionData.NeverScanned("companion", false, "") && AuctionData.NeverScanned("pet", false, ""),
+    "Roster-only pets and companions need scans");
+Check(!AuctionData.NeverScanned("pet", false, "2026-12-29T10:00:00Z") &&
+    !AuctionData.NeverScanned("companion", true, "") && !AuctionData.NeverScanned("bank", false, ""),
+    "Partial pets, complete companions and banks do not count as never scanned");
 
 var windowSettings = new Settings { WindowLeft = -200, WindowTop = 100, WindowWidth = 1000, WindowHeight = 700, WindowMaximized = true,
     LeaderboardColumns = ["Item", "AverageUnitPrice", "Total"] };

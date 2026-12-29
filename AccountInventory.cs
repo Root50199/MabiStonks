@@ -331,25 +331,34 @@ internal sealed partial class MainWindow
         }
         var includedOwners = inventoryOwners.Where(entry => IncludesInventoryOwner(entry.AccountKey, entry.Kind)).ToArray();
         var characters = includedOwners.Where(owner => owner.Kind == "character").ToArray();
-        var missing = characters.Where(owner => !owner.Complete).ToArray();
+        var missing = includedOwners.Where(owner => owner.Kind != "bank" && !owner.Complete).ToArray();
         var unscanned = missing.Where(owner => AuctionData.NeverScanned(owner.Kind, owner.Complete, owner.Baseline)).ToArray();
         var partial = missing.Where(owner => !string.IsNullOrWhiteSpace(owner.Baseline)).ToArray();
         scanDetails.Visibility = missing.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        scanDetails.Header = $"Never scanned ({unscanned.Length})" + (partial.Length > 0 ? $" · Partial scans ({partial.Length})" : "");
+        static string Counts(InventoryOwner[] owners)
+        {
+            int players = owners.Count(owner => owner.Kind == "character");
+            return $"{players} character{(players == 1 ? "" : "s")}, {owners.Length - players} pets/companions";
+        }
+        scanDetails.Header = $"Never scanned ({Counts(unscanned)})" + (partial.Length > 0 ? $" · Partial scans ({Counts(partial)})" : "");
         static IEnumerable<string> ByAccount(IEnumerable<InventoryOwner> owners, string state)
         {
             foreach (var group in owners.GroupBy(owner => owner.AccountKey, StringComparer.OrdinalIgnoreCase))
             {
                 var account = group.First().Account;
-                var names = group.Select(owner => string.IsNullOrWhiteSpace(owner.Name) ? $"Character {owner.Id}" : owner.Name);
-                yield return $"{state} · {(account.Length == 0 ? "Unknown account" : account)} — {string.Join(", ", names)}";
+                foreach (var category in group.GroupBy(owner => owner.Kind == "character"))
+                {
+                    string label = category.Key ? "Characters" : "Pets/companions";
+                    var names = category.Select(owner => string.IsNullOrWhiteSpace(owner.Name) ? $"#{owner.Id}" : owner.Name);
+                    yield return $"{state} · {(account.Length == 0 ? "Unknown account" : account)} · {label} — {string.Join(", ", names)}";
+                }
             }
         }
         scanNames.Text = string.Join(Environment.NewLine, ByAccount(unscanned, "Never scanned").Concat(ByAccount(partial, "Partial scan")));
         int banks = includedOwners.Count(entry => entry.Kind == "bank");
         int pets = includedOwners.Length - characters.Length - banks;
         string coverage = inventoryAccountKnown
-            ? $"{rows.Length:N0} items shown · {characters.Length - missing.Length}/{characters.Length} character inventories · " +
+            ? $"{rows.Length:N0} items shown · {characters.Count(owner => owner.Complete)}/{characters.Length} character inventories · " +
               $"{includedOwners.Count(entry => entry.Kind != "character" && entry.Kind != "bank" && entry.Complete)}/{pets} pet or companion inventories \u00b7 {banks} bank tabs seen. Open the bank and enable all three races to refresh bank items."
             : "Waiting for an inventory snapshot or account roster. Sign in while Airgetlam is capturing.";
         inventoryStatus.Text = inventoryLoadMessage.Length == 0 ? coverage : inventoryLoadMessage + " " + coverage;

@@ -304,7 +304,7 @@ internal sealed class AuctionAvailability
 internal static class AuctionData
 {
     internal static bool NeverScanned(string kind, bool complete, string baseline) =>
-        kind == "character" && !complete && string.IsNullOrWhiteSpace(baseline);
+        kind != "bank" && !complete && string.IsNullOrWhiteSpace(baseline);
 
     private static readonly Lazy<Dictionary<string, string>> ManualFormNames = new(() =>
     {
