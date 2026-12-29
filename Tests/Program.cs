@@ -80,6 +80,12 @@ static void Check(bool value, string message)
     if (!value) throw new Exception(message);
 }
 
+Check(AuctionData.NeverScanned("character", false, ""), "Roster-only character needs a scan");
+Check(!AuctionData.NeverScanned("character", false, "2026-12-29T10:00:00Z"), "Truncated scan is not missing");
+Check(!AuctionData.NeverScanned("character", true, ""), "Complete empty inventory is scanned");
+Check(!AuctionData.NeverScanned("companion", false, "") && !AuctionData.NeverScanned("bank", false, ""),
+    "Other owners do not count as unscanned characters");
+
 var windowSettings = new Settings { WindowLeft = -200, WindowTop = 100, WindowWidth = 1000, WindowHeight = 700, WindowMaximized = true,
     LeaderboardColumns = ["Item", "AverageUnitPrice", "Total"] };
 var restoredSettings = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(windowSettings))!;

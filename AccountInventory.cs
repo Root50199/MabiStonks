@@ -74,6 +74,8 @@ internal sealed partial class MainWindow
     private readonly HashSet<string> excludedInventoryPets = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> excludedInventoryBanks = new(StringComparer.OrdinalIgnoreCase);
     private readonly TextBlock inventoryStatus = new() { Margin = new Thickness(6), TextWrapping = TextWrapping.Wrap };
+    private readonly Expander scanDetails = new() { Margin = new Thickness(6, 0, 6, 6), Visibility = Visibility.Collapsed };
+    private readonly TextBlock scanNames = new() { Margin = new Thickness(18, 4, 8, 4), TextWrapping = TextWrapping.Wrap };
     private TabItem? accountInventoryTab;
     private List<AccountItem> accountItems = [];
     private List<InventoryOwner> inventoryOwners = [];
@@ -129,6 +131,14 @@ internal sealed partial class MainWindow
         header.Children.Add(bar);
         header.Children.Add(inventoryAccountFilters);
         header.Children.Add(inventoryStatus);
+        scanDetails.SetResourceReference(Control.ForegroundProperty, "TextBrush");
+        scanNames.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
+        scanDetails.Content = new ScrollViewer
+        {
+            MaxHeight = 140, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = scanNames
+        };
+        header.Children.Add(scanDetails);
         var panel = new DockPanel();
         DockPanel.SetDock(header, Dock.Top);
         panel.Children.Add(header);
@@ -320,11 +330,26 @@ internal sealed partial class MainWindow
             foreach (var order in sort) accountInventory.Items.SortDescriptions.Add(order);
         }
         var includedOwners = inventoryOwners.Where(entry => IncludesInventoryOwner(entry.AccountKey, entry.Kind)).ToArray();
-        int characters = includedOwners.Count(entry => entry.Kind == "character");
+        var characters = includedOwners.Where(owner => owner.Kind == "character").ToArray();
+        var missing = characters.Where(owner => !owner.Complete).ToArray();
+        var unscanned = missing.Where(owner => AuctionData.NeverScanned(owner.Kind, owner.Complete, owner.Baseline)).ToArray();
+        var partial = missing.Where(owner => !string.IsNullOrWhiteSpace(owner.Baseline)).ToArray();
+        scanDetails.Visibility = missing.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        scanDetails.Header = $"Never scanned ({unscanned.Length})" + (partial.Length > 0 ? $" · Partial scans ({partial.Length})" : "");
+        static IEnumerable<string> ByAccount(IEnumerable<InventoryOwner> owners, string state)
+        {
+            foreach (var group in owners.GroupBy(owner => owner.AccountKey, StringComparer.OrdinalIgnoreCase))
+            {
+                var account = group.First().Account;
+                var names = group.Select(owner => string.IsNullOrWhiteSpace(owner.Name) ? $"Character {owner.Id}" : owner.Name);
+                yield return $"{state} · {(account.Length == 0 ? "Unknown account" : account)} — {string.Join(", ", names)}";
+            }
+        }
+        scanNames.Text = string.Join(Environment.NewLine, ByAccount(unscanned, "Never scanned").Concat(ByAccount(partial, "Partial scan")));
         int banks = includedOwners.Count(entry => entry.Kind == "bank");
-        int pets = includedOwners.Length - characters - banks;
+        int pets = includedOwners.Length - characters.Length - banks;
         string coverage = inventoryAccountKnown
-            ? $"{rows.Length:N0} items shown · {includedOwners.Count(entry => entry.Kind == "character" && entry.Complete)}/{characters} character inventories · " +
+            ? $"{rows.Length:N0} items shown · {characters.Length - missing.Length}/{characters.Length} character inventories · " +
               $"{includedOwners.Count(entry => entry.Kind != "character" && entry.Kind != "bank" && entry.Complete)}/{pets} pet or companion inventories \u00b7 {banks} bank tabs seen. Open the bank and enable all three races to refresh bank items."
             : "Waiting for an inventory snapshot or account roster. Sign in while Airgetlam is capturing.";
         inventoryStatus.Text = inventoryLoadMessage.Length == 0 ? coverage : inventoryLoadMessage + " " + coverage;
@@ -337,6 +362,7 @@ internal sealed partial class MainWindow
         auctionOwners.Clear();
         accountItems = [];
         inventoryOwners = [];
+        scanDetails.IsExpanded = false;
         excludedInventoryAccounts.Clear();
         excludedInventoryPets.Clear();
         excludedInventoryBanks.Clear();
