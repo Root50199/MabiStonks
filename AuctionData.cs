@@ -264,6 +264,7 @@ internal sealed class DeferredAlerts
 {
     private readonly Queue<(bool Expiry, string Message)> pending = [];
 
+    internal void Clear() => pending.Clear();
     internal void Add(bool expiry, string message) => pending.Enqueue((expiry, message));
 
     internal List<(bool Expiry, string Message)> TakeReady(bool inCombat)
@@ -303,16 +304,51 @@ internal sealed class AuctionAvailability
 
 internal static class AuctionData
 {
-    internal static bool IncludeInventoryOwner(string kind, string name, bool complete, string baseline)
+    internal static string InventoryOwnerKey(string alias, string ownerId) =>
+        string.IsNullOrWhiteSpace(alias) ? "owner/" + ownerId : alias;
+
+    internal static bool IncludeInventoryOwner(string kind, string name, bool complete, string baseline, bool bagless = false)
     {
         if (complete || !string.IsNullOrWhiteSpace(baseline)) return true;
-        // The account roster has no bag flag. Keep the VIP exclusion specific to its generated name.
-        if (kind is "pet" or "companion" && name.Equals("Whale999996", StringComparison.OrdinalIgnoreCase)) return false;
-        return kind != "companion" || !System.Text.RegularExpressions.Regex.IsMatch(name, @"\A0:[0-9A-Z]+\z");
+        if (bagless && kind is ("pet" or "companion" or "partner")) return false;
+        return true;
     }
 
-    internal static bool NeverScanned(string kind, bool complete, string baseline) =>
-        kind != "bank" && !complete && string.IsNullOrWhiteSpace(baseline);
+    internal static string RosterRestriction(System.Text.Json.Nodes.JsonObject row)
+    {
+        var notes = new List<string>();
+        if (row["race_conflict"]?.ToString().Equals("true", StringComparison.OrdinalIgnoreCase) == true)
+            notes.Add("Conflicting species records");
+        if (Text(row["capability"]) == "unknown" && Text(row["coverage"]) == "unobserved" && notes.Count == 0)
+            notes.Add("Bag availability unknown");
+        if (row["observed_expansion"] is JsonObject expansion &&
+            (Text(expansion["width"]) != "0" || Text(expansion["height"]) != "0"))
+            notes.Add($"Bag expanded by {Text(expansion["width"])} columns, {Text(expansion["height"])} rows");
+        if (Text(row["race_inventory"]?["premium"]) == "true")
+            notes.Add("Premium pet (current access unknown)");
+        var access = row["access"];
+        if (access?["inventory_route"]?.ToString() == "blocked")
+            notes.Add(Text(access["reason"]));
+        string cap = Text(access?["cap_calendar"]);
+        if (cap.Length > 0)
+            notes.Add(Text(access?["status_at_login"]) == "elapsed"
+                ? $"Summon deadline {cap} game time (already past at channel login)"
+                : $"Summon deadline {cap} game time");
+        string deletion = Text(row["delete_code"]);
+        if (deletion == "2")
+            notes.Add("Deletion enabled");
+        else if (deletion == "1")
+        {
+            string date = Text(row["delete_calendar"]);
+            notes.Add(date.Length > 0 ? $"Deletion scheduled {date} game time" : "Pending deletion");
+        }
+        else if (deletion is not ("" or "0"))
+            notes.Add("Deletion status unknown");
+        return string.Join(", ", notes);
+    }
+
+    internal static bool NeverScanned(string kind, bool complete, string baseline, string coverage = "") =>
+        kind != "bank" && !complete && coverage != "partial" && string.IsNullOrWhiteSpace(baseline);
 
     private static readonly Lazy<Dictionary<string, string>> ManualFormNames = new(() =>
     {
@@ -323,19 +359,23 @@ internal static class AuctionData
 
     internal static string Text(JsonNode? n) => n?.ToString() ?? "";
 
-    internal static void UpdateCharacterNames(Dictionary<string, string> names, CatalogPlayer[] players, JsonArray clients)
+    internal static bool UpdateCharacterNames(Dictionary<string, string> names, CatalogPlayer[] players, JsonArray clients)
     {
+        bool changed = false;
         foreach (var player in players)
-            UpdateCharacterName(names, player?.Id ?? "", player?.Name ?? "");
+            changed |= UpdateCharacterName(names, player?.Id ?? "", player?.Name ?? "");
         foreach (var client in clients)
-            UpdateCharacterName(names, Text(client?["character_id"]), Text(client?["name"]));
+            changed |= UpdateCharacterName(names, Text(client?["character_id"]), Text(client?["name"]));
+        return changed;
     }
 
-    private static void UpdateCharacterName(Dictionary<string, string> names, string id, string name)
+    private static bool UpdateCharacterName(Dictionary<string, string> names, string id, string name)
     {
-        if (id.Length == 0) return;
-        if (name.Length > 0 && name != id) names[id] = name;
-        else names.TryAdd(id, id);
+        if (id.Length == 0) return false;
+        if (name.Length == 0 || name == id) return names.TryAdd(id, id);
+        if (names.GetValueOrDefault(id) == name) return false;
+        names[id] = name;
+        return true;
     }
 
     internal static bool RememberTrackedNames(Settings settings, Dictionary<string, string> names)

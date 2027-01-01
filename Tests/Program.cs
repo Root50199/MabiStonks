@@ -80,12 +80,28 @@ static void Check(bool value, string message)
     if (!value) throw new Exception(message);
 }
 
-Check(!AuctionData.IncludeInventoryOwner("companion", "Whale999996", false, "") &&
-    !AuctionData.IncludeInventoryOwner("pet", "Whale999996", false, ""), "Bagless VIP whale is excluded");
-Check(AuctionData.IncludeInventoryOwner("character", "Whale999996", false, "") &&
-    AuctionData.IncludeInventoryOwner("companion", "Whale999995", false, "") &&
-    AuctionData.IncludeInventoryOwner("pet", "Whale999996", false, "2026-12-29T10:00:00Z"),
-    "Keep characters, other whales and recorded inventories");
+Check(AuctionData.IncludeInventoryOwner("companion", "0:ABC123", false, ""), "A generated name does not prove baglessness");
+Check(AuctionData.InventoryOwnerKey("", "1") != AuctionData.InventoryOwnerKey("", "2"), "Missing aliases stay separate");
+Check(AuctionData.InventoryOwnerKey("account 123", "1") == AuctionData.InventoryOwnerKey("account 123", "2"), "Verified aliases group owners");
+foreach (var kind in new[]{"pet","companion","partner"})
+{
+    Check(!AuctionData.IncludeInventoryOwner(kind, "Any name", false, "", true), "Explicitly bagless owner");
+    Check(AuctionData.IncludeInventoryOwner(kind, "Whale999996", false, "") &&
+        AuctionData.IncludeInventoryOwner(kind, "Any name", false, "2026-12-29T10:00:00Z", true) &&
+        AuctionData.IncludeInventoryOwner(kind, "Any name", true, "", true), "Keep unknown and scanned owners");
+}
+Check(AuctionData.IncludeInventoryOwner("character", "Any name", false, "", true), "Always keep characters");
+Check(AuctionData.RosterRestriction(new System.Text.Json.Nodes.JsonObject {
+    ["access"] = new System.Text.Json.Nodes.JsonObject { ["cap_calendar"] = "2027-01-01 01:02:03", ["inventory_route"] = "unknown" }
+}) == "Summon deadline 2027-01-01 01:02:03 game time", "Summon deadline must not imply bag access");
+Check(AuctionData.RosterRestriction(new System.Text.Json.Nodes.JsonObject {
+    ["access"] = new System.Text.Json.Nodes.JsonObject { ["cap_calendar"] = "2020-01-01 00:00:00", ["status_at_login"] = "elapsed" }
+}).Contains("already past at channel login"), "Cap status records when it was observed");
+Check(AuctionData.RosterRestriction(new System.Text.Json.Nodes.JsonObject { ["race_conflict"] = true }).Contains("Conflicting species"), "Conflicting species must stay visible");
+Check(AuctionData.RosterRestriction(new System.Text.Json.Nodes.JsonObject { ["capability"] = "unknown", ["coverage"] = "unobserved" }).Contains("availability unknown"), "Uncertain bag eligibility stays visible");
+foreach (var (code, expected) in new[] { (0, ""), (1, "Pending deletion"), (2, "Deletion enabled"), (255, "Deletion status unknown") })
+    Check(AuctionData.RosterRestriction(new System.Text.Json.Nodes.JsonObject { ["delete_code"] = code }) == expected, "Roster deletion state");
+Check(!AuctionData.NeverScanned("pet", false, "", "partial"), "Delta-only pet has partial coverage");
 Check(AuctionData.NeverScanned("character", false, ""), "Roster-only character needs a scan");
 Check(!AuctionData.NeverScanned("character", false, "2026-12-29T10:00:00Z"), "Truncated scan is not missing");
 Check(!AuctionData.NeverScanned("character", true, ""), "Complete empty inventory is scanned");
@@ -143,7 +159,11 @@ Check(combat.IsActive(combatAt.AddSeconds(29)) && !combat.IsActive(combatAt.AddS
 combat.Observe(JsonNode.Parse("""{"schema":"CombatActionPack","data":{"actions":[{"entity_id":"4503599627370503","target":{"attacker_id":"npc"}}]}}"""), "4503599627370503", combatAt.AddSeconds(20));
 Check(combat.IsActive(combatAt.AddSeconds(49)) && !combat.IsActive(combatAt.AddSeconds(50)),
     "Taking a hit must extend the combat window.");
+Check(!AuctionData.UpdateCharacterNames(names, [], liveClients), "Repeated discovery must leave the sidebar clean.");
 var deferred = new DeferredAlerts();
+deferred.Add(true,"old source");
+deferred.Clear();
+Check(deferred.TakeReady(false).Count==0,"Switching viewers must clear deferred alerts.");
 deferred.Add(false, "Casey item sold.");
 deferred.Add(true, "Alice's listings expired.");
 Check(deferred.TakeReady(true).Count == 0, "Sale and expiry alerts must remain queued during combat.");

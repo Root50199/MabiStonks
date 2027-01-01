@@ -50,9 +50,9 @@ internal sealed partial class MainWindow
         return main;
     }
 
-    private sealed record InventoryOwner(string Id, string Name, string Kind, bool Complete, string Baseline, string Account, string Alias)
+    private sealed record InventoryOwner(string Id, string Name, string Kind, bool Complete, string Baseline, string Account, string Alias, bool Bagless = false, string Coverage = "", string ScanReason = "", string Restriction = "")
     {
-        public string AccountKey => Alias.Length == 0 ? Account : Alias;
+        public string AccountKey => AuctionData.InventoryOwnerKey(Alias, Id);
     }
 
     private sealed record AccountItem(string Item, long Quantity, string Owner, string Kind, string Pocket,
@@ -175,8 +175,9 @@ internal sealed partial class MainWindow
             var owners = (data["owners"]?.AsArray() ?? []).OfType<JsonObject>().Select(row => new InventoryOwner(
                 AuctionData.Text(row["id"]), AuctionData.Text(row["name"]), AuctionData.Text(row["kind"]),
                 AuctionData.Text(row["complete"]) == "true", AuctionData.Text(row["baseline_at"]), AuctionData.Text(row["account"]),
-                AuctionData.Text(row["account_alias"])))
-                .Where(owner => AuctionData.IncludeInventoryOwner(owner.Kind, owner.Name, owner.Complete, owner.Baseline))
+                AuctionData.Text(row["account_alias"]), AuctionData.Text(row["bagless"]) == "true",
+                AuctionData.Text(row["coverage"]), AuctionData.Text(row["scan"]?["reason"]), AuctionData.RosterRestriction(row)))
+                .Where(owner => AuctionData.IncludeInventoryOwner(owner.Kind, owner.Name, owner.Complete, owner.Baseline, owner.Bagless))
                 .InCharacterOrder(owner => owner.Account.Length == 0 ? owner.Name : owner.Account)
                 .ThenBy(owner => owner.Kind != "character").ThenBy(owner => owner.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
             var byId = owners.ToDictionary(owner => owner.Id);
@@ -261,7 +262,10 @@ internal sealed partial class MainWindow
         {
             bool selected = !excludedInventoryAccounts.Contains(account);
             var group = new StackPanel { Margin = new Thickness(4, 2, 12, 4) };
-            var label = inventoryOwners.First(owner => owner.AccountKey == account).Account;
+            var owner = inventoryOwners.First(candidate => candidate.AccountKey == account);
+            var label = string.IsNullOrWhiteSpace(owner.Alias)
+                ? (string.IsNullOrWhiteSpace(owner.Name) ? $"#{owner.Id}" : owner.Name)
+                : owner.Account;
             var check = new CheckBox { Content = label, IsChecked = selected, VerticalAlignment = VerticalAlignment.Center };
             var pets = new CheckBox { Content = "Include pets", IsChecked = !excludedInventoryPets.Contains(account),
                 IsEnabled = selected, Margin = new Thickness(14, 2, 0, 0) };
@@ -331,15 +335,19 @@ internal sealed partial class MainWindow
         var includedOwners = inventoryOwners.Where(entry => IncludesInventoryOwner(entry.AccountKey, entry.Kind)).ToArray();
         var characters = includedOwners.Where(owner => owner.Kind == "character").ToArray();
         var missing = includedOwners.Where(owner => owner.Kind != "bank" && !owner.Complete).ToArray();
-        var unscanned = missing.Where(owner => AuctionData.NeverScanned(owner.Kind, owner.Complete, owner.Baseline)).ToArray();
-        var partial = missing.Where(owner => !string.IsNullOrWhiteSpace(owner.Baseline)).ToArray();
-        scanDetails.Visibility = missing.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var unscanned = missing.Where(owner => AuctionData.NeverScanned(owner.Kind, owner.Complete, owner.Baseline, owner.Coverage)).ToArray();
+        var partial = missing.Where(owner => owner.Coverage == "partial" || !string.IsNullOrWhiteSpace(owner.Baseline)).ToArray();
+        var stale = includedOwners.Where(owner => owner.Coverage == "stale").ToArray();
+        var restricted = includedOwners.Where(owner => owner.Restriction.Length != 0).ToArray();
+        scanDetails.Visibility = missing.Length == 0 && restricted.Length == 0 && stale.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         static string Counts(InventoryOwner[] owners)
         {
             int players = owners.Count(owner => owner.Kind == "character");
             return $"{players} character{(players == 1 ? "" : "s")}, {owners.Length - players} pets/companions";
         }
-        scanDetails.Header = $"Never scanned ({Counts(unscanned)})" + (partial.Length > 0 ? $" · Partial scans ({Counts(partial)})" : "");
+        scanDetails.Header = $"Never scanned ({Counts(unscanned)})" + (partial.Length > 0 ? $" · Partial scans ({Counts(partial)})" : "") +
+            (stale.Length > 0 ? $" · Needs refresh ({stale.Length})" : "") +
+            (restricted.Length > 0 ? $" · Roster notes ({restricted.Length})" : "");
         static IEnumerable<string> ByAccount(IEnumerable<InventoryOwner> owners, string state)
         {
             foreach (var group in owners.GroupBy(owner => owner.AccountKey, StringComparer.OrdinalIgnoreCase))
@@ -348,12 +356,22 @@ internal sealed partial class MainWindow
                 foreach (var category in group.GroupBy(owner => owner.Kind == "character"))
                 {
                     string label = category.Key ? "Characters" : "Pets/companions";
-                    var names = category.Select(owner => string.IsNullOrWhiteSpace(owner.Name) ? $"#{owner.Id}" : owner.Name);
+                    var names = category.Select(owner =>
+                    {
+                        string name = string.IsNullOrWhiteSpace(owner.Name) ? $"#{owner.Id}" : owner.Name;
+                        if (state == "Roster") return $"{name} ({owner.Restriction})";
+                        if (state == "Capture gap")
+                            return DateTimeOffset.TryParse(owner.Baseline, out var time) ? $"{name} (last scan {time.ToLocalTime():g})" : name;
+                        if (owner.ScanReason.Length == 0) return name;
+                        string previous = DateTimeOffset.TryParse(owner.Baseline, out var last)
+                            ? $", last full scan {last.ToLocalTime():g}" : "";
+                        return $"{name} ({owner.ScanReason}{previous})";
+                    });
                     yield return $"{state} · {(account.Length == 0 ? "Unknown account" : account)} · {label} — {string.Join(", ", names)}";
                 }
             }
         }
-        scanNames.Text = string.Join(Environment.NewLine, ByAccount(unscanned, "Never scanned").Concat(ByAccount(partial, "Partial scan")));
+        scanNames.Text = string.Join(Environment.NewLine, ByAccount(unscanned, "Never scanned").Concat(ByAccount(partial, "Partial scan")).Concat(ByAccount(stale, "Capture gap")).Concat(ByAccount(restricted, "Roster")));
         int banks = includedOwners.Count(entry => entry.Kind == "bank");
         int pets = includedOwners.Length - characters.Length - banks;
         string coverage = inventoryAccountKnown

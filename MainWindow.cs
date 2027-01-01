@@ -71,6 +71,7 @@ internal sealed partial class MainWindow : Window
     private RawSourceWaveStream? speechInput;
     private string selectedCharacter = "";
     private List<Scope>? characterSignature;
+    private List<Sale> history = [];
     // Snapshot mutable values without serializing or duplicating raw item data.
     private (string, string, string, string, string)[]? listingSignature;
     private (string, string, string, string, string, string, string, bool, int?)[]? salesSignature;
@@ -83,7 +84,7 @@ internal sealed partial class MainWindow : Window
     private string ServiceUrl => managedAddress ?? settings.ApiUrl;
     private DateTimeOffset nextClientDiscovery;
     private DateTimeOffset nextCharacterCatalog;
-    private DateTimeOffset nextAuctionRetry;
+    private readonly Dictionary<string, DateTimeOffset> retryAfter = [];
     private DateTimeOffset notificationStart = DateTimeOffset.UtcNow;
     private DateTimeOffset nextAutomaticDiscovery;
     private sealed record Scope(string Id, string Label, bool HasExpiredListing = false, bool HasSale = false)
@@ -145,7 +146,7 @@ internal sealed partial class MainWindow : Window
             _ = CheckHarvestAsync();
             foreach (var listing in listings.Items.OfType<Listing>()) listing.UpdateRemaining();
             dailyIncome.RefreshDate();
-            RenderCharacters();
+            if (DateTimeOffset.UtcNow >= nextBadgeChange) RenderCharacters(badgesOnly: true);
             await Poll();
         };
         Loaded += async (_, _) => { timer.Start(); await Poll(); };
@@ -692,7 +693,9 @@ internal sealed partial class MainWindow : Window
         speechNamePattern = null;
         refreshAllAuctions = true;
         auctionRefreshOwners.Clear();
-        nextClientDiscovery = nextCharacterCatalog = nextAuctionRetry = default;
+        urgentOwners.Clear();
+        nextClientDiscovery = nextCharacterCatalog = default;
+        retryAfter.Clear();
         inventoryExpiries.Clear();
         ResetAccountInventory();
         harvest.Reset();
@@ -704,6 +707,17 @@ internal sealed partial class MainWindow : Window
         if (!string.Equals(settings.ApiUrl.TrimEnd('/'), newUrl, StringComparison.OrdinalIgnoreCase))
         {
             StopCombatStreams();
+            snapshots.Clear();
+            snapshotWarnings.Clear();
+            unhandledSales.Clear();
+            pendingExpiries.Clear();
+            sessionBaselines.Clear();
+            deferredAlerts.Clear();
+            soundQueue.Clear();
+            detected.Clear();
+            detail.Clear();
+            RenderCharacters();
+            RenderData();
             seenNotifications.Clear();
             notificationStart = DateTimeOffset.UtcNow;
         }
@@ -818,19 +832,25 @@ internal sealed partial class MainWindow : Window
             {
                 try
                 {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    var idle = TimeSpan.FromSeconds(8);
+                    timeout.CancelAfter(idle);
                     using var response = await eventHttp.GetAsync(baseUrl.TrimEnd('/') + "/api/v2/events?client=" + Uri.EscapeDataString(clientId) +
                         "&schemas=CombatActionPack,AuctionOwnListings,AuctionStatusNotification,AuctionPurchaseResult" +
                         ",AuctionOwnListingPosted,AuctionOwnProceedsCollected,AuctionOwnItemCollected,AuctionOwnListingCancelled,AuctionItemReceived",
-                        HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+                        HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
                     response.EnsureSuccessStatusCode();
-                    using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false));
-                    QueueAuctionUpdate();
-                    while (await reader.ReadLineAsync(token).ConfigureAwait(false) is { } line)
+                    using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false));
+                    timeout.CancelAfter(idle);
+                    while (await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false) is { } line)
                     {
                         try
                         {
                             var message = JsonNode.Parse(line);
                             string kind = AuctionData.Text(message?["kind"]);
+                            if (kind.Length == 0) continue;
+                            timeout.CancelAfter(idle);
+                            if (kind is "ready") { QueueAuctionUpdate(); continue; }
                             if (kind is "gap" or "capture_started" or "overflow")
                             {
                                 Companion.CompanionErrorTrace.Note("auction-feed-recovery",
@@ -874,6 +894,12 @@ internal sealed partial class MainWindow : Window
                     if (token.IsCancellationRequested) return;
                     Companion.CompanionErrorTrace.Report("auction-feed", ex);
                 }
+                await Dispatcher.InvokeAsync(() =>
+                {
+                    if (closed || token.IsCancellationRequested) return;
+                    snapshotWarnings[AuctionOwner(characterId)] = "Auction feed stale. Reconnecting…";
+                    RenderData();
+                });
                 await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
             }
         }
@@ -885,7 +911,10 @@ internal sealed partial class MainWindow : Window
             _ = Dispatcher.InvokeAsync(() =>
             {
                 if (!closed && !token.IsCancellationRequested)
-                    RequestAuctionRefresh(characterId);
+                {
+                    urgentOwners.Add(characterId);
+                    _ = RefreshAuctions();
+                }
             }, DispatcherPriority.Background);
         }
 
@@ -897,92 +926,43 @@ internal sealed partial class MainWindow : Window
         else auctionRefreshOwners.Add(id);
     }
 
-    private async Task Poll()
+    private readonly HashSet<string> urgentOwners = new(StringComparer.Ordinal);
+    private int? auctionWorkerVersion;
+    private DateTimeOffset nextBadgeChange = DateTimeOffset.MaxValue;
+
+    private async Task RefreshAuctions()
     {
-        if (polling || !ready || closed) return;
-        var now = DateTimeOffset.UtcNow;
-        bool inventoryRequested = (accountInventoryTab?.IsSelected == true || fynnTab.IsSelected) && now >= nextAccountInventoryPoll;
-        bool goldRequested = goldPickupTab?.IsSelected == true && now >= nextGoldPickupPoll;
-        bool expiryRequested = expiringTab?.IsSelected == true && now >= nextExpiryPoll;
-        bool auctionRequested = refreshAllAuctions || (auctionRefreshOwners.Count > 0 && now >= nextAuctionRetry);
-        if (!auctionRequested && !inventoryRequested && !expiryRequested && !goldRequested &&
-            now < nextClientDiscovery && now < nextCharacterCatalog) return;
-        polling = true;
+        if (!ready || closed || auctionWorkerVersion == connectionVersion) return;
+        if (!refreshAllAuctions && urgentOwners.Count == 0 &&
+            !auctionRefreshOwners.Any(id => DateTimeOffset.UtcNow >= retryAfter.GetValueOrDefault(id))) return;
         int version = connectionVersion;
+        auctionWorkerVersion = version;
         string baseUrl = ServiceUrl;
         try
         {
-            JsonNode? clients = null;
-            if (now >= nextClientDiscovery)
-            {
-                nextClientDiscovery = now.AddSeconds(5);
-                clients = await Get(baseUrl, "/api/v2/clients");
-            }
-            CatalogPlayer[]? players = null;
-            if (now >= nextCharacterCatalog)
-            {
-                nextCharacterCatalog = now.AddSeconds(60);
-                players = await ReadJson<CatalogPlayer[]>(baseUrl, "/api/v2/players");
-            }
+            // Coalesce signals already queued on this dispatcher turn.
+            await Task.Delay(30);
             if (closed || version != connectionVersion) return;
-            if (clients != null || players != null)
-            {
-                if (connectionDot.Fill != Brushes.LightGreen)
-                {
-                    connectionDot.Fill = Brushes.LightGreen;
-                    connectionDot.ToolTip = "Airgetlam connected";
-                    status.Text = "";
-                }
-                var clientEntries = clients?["clients"]?.AsArray() ?? [];
-                AuctionData.UpdateCharacterNames(characters, players ?? [], clientEntries);
-                if (players != null)
-                {
-                    foreach (var id in auctionAvailability.UpdatePlayers(players))
-                        if (settings.Tracked.Contains(id)) RequestAuctionRefresh(id);
-                    speechNames.Clear();
-                    foreach (var player in players)
-                    {
-                        string name = player?.Name ?? "";
-                        string phonetics = player?.Phonetics ?? "";
-                        if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(phonetics))
-                            speechNames.TryAdd(name, phonetics);
-                    }
-                    speechNamePattern = speechNames.Count == 0 ? null : new Regex(@"(?<![\p{L}\p{M}\p{N}_])(?:" +
-                        string.Join("|", speechNames.Keys.OrderByDescending(name => name.Length).Select(Regex.Escape)) +
-                        @")(?![\p{L}\p{M}\p{N}_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-                }
-                if (clients != null)
-                {
-                    detected.Clear();
-                    foreach (var client in clientEntries)
-                    {
-                        var id = AuctionData.Text(client?["character_id"]);
-                        if (id.Length == 0) continue;
-                        detected.Add(id);
-                        if (settings.Tracked.Add(id))
-                        {
-                            settings.Initialized = true;
-                            settingsDirty = true;
-                            RequestAuctionRefresh(id);
-                        }
-                    }
-                    UpdateCombatStreams(baseUrl, clients);
-                }
-                settingsDirty |= AuctionData.RememberTrackedNames(settings, characters);
-            }
-            if (settingsDirty)
-            {
-                if (!SaveSettings()) return;
-                settingsDirty = false;
-            }
-            var auctionRequests = refreshAllAuctions ? settings.Tracked.ToArray() : auctionRefreshOwners.ToArray();
+            var auctionRequests = new HashSet<string>(auctionRefreshOwners, StringComparer.Ordinal);
+            if (refreshAllAuctions) auctionRequests.UnionWith(settings.Tracked);
             refreshAllAuctions = false;
             auctionRefreshOwners.Clear();
+            if (auctionRequests.Count == 0 && urgentOwners.Count == 0) return;
             var errors = new List<string>();
             var fetchedAccounts = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var requested in auctionRequests)
+            while (auctionRequests.Count > 0 || urgentOwners.Count > 0)
             {
-                if (fetchedAccounts.Contains(AuctionOwner(requested))) continue;
+                var requested = urgentOwners.FirstOrDefault() ?? auctionRequests.First();
+                auctionRequests.Remove(requested);
+                bool urgent = urgentOwners.Remove(requested);
+                if (!urgent && fetchedAccounts.Contains(AuctionOwner(requested))) continue;
+                if (DateTimeOffset.UtcNow < retryAfter.GetValueOrDefault(requested))
+                {
+                    auctionRefreshOwners.Add(requested);
+                    continue;
+                }
+                retryAfter.Remove(requested);
+                auctionRefreshOwners.Remove(requested);
                 try
                 {
                     var response = await Get(baseUrl, "/api/v2/players/" + Uri.EscapeDataString(requested) + "/auction");
@@ -991,7 +971,7 @@ internal sealed partial class MainWindow : Window
                     if (zone.Length > 0) auctionTimezone = zone;
                     var id = ApplyAuctionAccount(requested, response);
                     auctionAvailability.Received(id, AuctionOwner);
-                    if (!fetchedAccounts.Add(id)) continue;
+                    if (!fetchedAccounts.Add(id) && !urgent) continue;
                     var auction = response["auction"];
                     var name = characters.GetValueOrDefault(id, id);
                     unhandledSales[id] = AuctionData.HasUnhandledSale(auction);
@@ -1024,18 +1004,116 @@ internal sealed partial class MainWindow : Window
                     Companion.CompanionErrorTrace.Report("auction-refresh", ex);
                     errors.Add(characters.GetValueOrDefault(requested, requested) + ": " + ex.Message);
                     auctionRefreshOwners.Add(requested);
-                    nextAuctionRetry = DateTimeOffset.UtcNow.AddSeconds(5);
+                    retryAfter[requested] = DateTimeOffset.UtcNow.AddSeconds(5);
                 }
             }
-            if (auctionRequests.Length > 0 && !SaveArchive()) return;
-            if (auctionRequests.Length > 0)
+            if (!SaveArchive()) return;
+            if (version == connectionVersion)
             {
                 if (errors.Count == 0) connectionDot.ToolTip = auctionAvailability.Summary(settings.Tracked.Count);
                 status.Text = errors.Count == 0 ? "" :
                     $"Auction refresh failed for {errors.Count}. {errors[0]}";
                 status.ToolTip = errors.Count == 0 ? null : string.Join(Environment.NewLine, errors);
             }
-            if (auctionRequests.Length > 0 || clients != null || players != null) { RenderCharacters(); RenderData(); }
+            RenderCharacters();
+            RenderData();
+        }
+        catch (ObjectDisposedException) when (closed) { }
+        catch (Exception ex)
+        {
+            if (!closed && version == connectionVersion)
+            {
+                Companion.CompanionErrorTrace.Report("auction-worker", ex);
+                status.Text = "Auction refresh failed. " + ex.Message;
+            }
+        }
+        finally
+        {
+            if (auctionWorkerVersion == version) auctionWorkerVersion = null;
+        }
+    }
+
+    private async Task Poll()
+    {
+        _ = RefreshAuctions();
+        if (polling || !ready || closed) return;
+        var now = DateTimeOffset.UtcNow;
+        bool inventoryRequested = (accountInventoryTab?.IsSelected == true || fynnTab.IsSelected) && now >= nextAccountInventoryPoll;
+        bool goldRequested = goldPickupTab?.IsSelected == true && now >= nextGoldPickupPoll;
+        bool expiryRequested = expiringTab?.IsSelected == true && now >= nextExpiryPoll;
+        if (!inventoryRequested && !expiryRequested && !goldRequested &&
+            now < nextClientDiscovery && now < nextCharacterCatalog) return;
+        polling = true;
+        int version = connectionVersion;
+        string baseUrl = ServiceUrl;
+        try
+        {
+            JsonNode? clients = null;
+            if (now >= nextClientDiscovery)
+            {
+                nextClientDiscovery = now.AddSeconds(5);
+                clients = await Get(baseUrl, "/api/v2/clients");
+            }
+            CatalogPlayer[]? players = null;
+            if (now >= nextCharacterCatalog)
+            {
+                nextCharacterCatalog = now.AddSeconds(60);
+                players = await ReadJson<CatalogPlayer[]>(baseUrl, "/api/v2/players");
+            }
+            if (closed || version != connectionVersion) return;
+            if (clients != null || players != null)
+            {
+                if (connectionDot.Fill != Brushes.LightGreen)
+                {
+                    connectionDot.Fill = Brushes.LightGreen;
+                    connectionDot.ToolTip = "Airgetlam connected";
+                    status.Text = "";
+                }
+                var clientEntries = clients?["clients"]?.AsArray() ?? [];
+                bool sidebarChanged = AuctionData.UpdateCharacterNames(characters, players ?? [], clientEntries);
+                if (players != null)
+                {
+                    foreach (var id in auctionAvailability.UpdatePlayers(players))
+                        if (settings.Tracked.Contains(id)) RequestAuctionRefresh(id);
+                    speechNames.Clear();
+                    foreach (var player in players)
+                    {
+                        string name = player?.Name ?? "";
+                        string phonetics = player?.Phonetics ?? "";
+                        if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(phonetics))
+                            speechNames.TryAdd(name, phonetics);
+                    }
+                    speechNamePattern = speechNames.Count == 0 ? null : new Regex(@"(?<![\p{L}\p{M}\p{N}_])(?:" +
+                        string.Join("|", speechNames.Keys.OrderByDescending(name => name.Length).Select(Regex.Escape)) +
+                        @")(?![\p{L}\p{M}\p{N}_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                }
+                if (clients != null)
+                {
+                    detected.Clear();
+                    foreach (var client in clientEntries)
+                    {
+                        var id = AuctionData.Text(client?["character_id"]);
+                        if (id.Length == 0) continue;
+                        detected.Add(id);
+                        if (settings.Tracked.Add(id))
+                        {
+                            sidebarChanged = true;
+                            settings.Initialized = true;
+                            settingsDirty = true;
+                            RequestAuctionRefresh(id);
+                        }
+                    }
+                    UpdateCombatStreams(baseUrl, clients);
+                }
+                settingsDirty |= AuctionData.RememberTrackedNames(settings, characters);
+                if (sidebarChanged) RenderCharacters();
+            }
+            if (settingsDirty)
+            {
+                if (!SaveSettings()) return;
+                settingsDirty = false;
+            }
+            _ = RefreshAuctions();
             await PollInventoryExpiries(baseUrl, version);
             await PollAccountInventory(baseUrl, version);
             await PollGoldPickups(baseUrl, version);
@@ -1182,14 +1260,23 @@ internal sealed partial class MainWindow : Window
         };
     }
 
-    private void RenderCharacters()
+    private void RenderCharacters(bool badgesOnly = false)
     {
+        var now = DateTimeOffset.UtcNow;
+        if (badgesOnly && characterSignature != null)
+        {
+            var updated = characterSignature.Select(x => x with {
+                HasExpiredListing = AuctionData.HasExpiredListing(snapshots.GetValueOrDefault(x.Id) ?? [], now),
+                HasSale = unhandledSales.GetValueOrDefault(x.Id)
+            }).ToList();
+            BindCharacters(updated, now);
+            return;
+        }
         var search = filter.Text.Trim();
         var ranks = new Dictionary<string, int>();
         foreach (var id in settings.SidebarOrder ?? [])
             if (!string.IsNullOrEmpty(id)) ranks.TryAdd(id, ranks.Count);
         var options = new List<Scope> { new("", "All") };
-        var now = DateTimeOffset.UtcNow;
         options.AddRange(characters.Where(x => search.Length == 0 ? AuctionOwner(x.Key) == x.Key && TracksAuction(x.Key) :
                      x.Value.Contains(search, StringComparison.OrdinalIgnoreCase) || x.Key.Contains(search, StringComparison.OrdinalIgnoreCase))
                      .OrderBy(x => ranks.GetValueOrDefault(x.Key, int.MaxValue))
@@ -1198,6 +1285,14 @@ internal sealed partial class MainWindow : Window
                      .Select(x => new Scope(x.Key, x.Value,
                          AuctionData.HasExpiredListing(snapshots.GetValueOrDefault(x.Key) ?? [], now),
                          unhandledSales.GetValueOrDefault(x.Key))));
+        BindCharacters(options, now);
+    }
+
+    private void BindCharacters(List<Scope> options, DateTimeOffset now)
+    {
+        nextBadgeChange = snapshots.Values.SelectMany(rows => rows)
+            .Where(row => row.Status == "listed" && row.Expires > now)
+            .Select(row => row.Expires!.Value).DefaultIfEmpty(DateTimeOffset.MaxValue).Min();
         var signature = options;
         if (characterSignature?.SequenceEqual(signature) == true) return;
         characterSignature = signature;
@@ -1214,6 +1309,7 @@ internal sealed partial class MainWindow : Window
         if (id.Length > 0 && settings.Tracked.Add(id))
         {
             SaveSettings();
+            RequestAuctionRefresh(id);
             _ = Poll();
         }
         RenderData();
@@ -1237,12 +1333,13 @@ internal sealed partial class MainWindow : Window
             listings.ItemsSource = visible;
             if (old != null) listings.SelectedItem = visible.FirstOrDefault(x => x.CharacterId == old.CharacterId && x.ListingId == old.ListingId);
         }
-        var history = archive.Sales.Values.Where(x => TracksAuction(x.CharacterId) && (selected.Length == 0 || x.CharacterId == selected))
-            .OrderByDescending(x => x.ObservedInstant).ToList();
-        var nextSalesSignature = history.Select(x => (x.CharacterId, x.Character, x.ListingId, x.Item,
+        var scoped = archive.Sales.Values.Where(x => TracksAuction(x.CharacterId) && (selected.Length == 0 || x.CharacterId == selected))
+            .ToList();
+        var nextSalesSignature = scoped.Select(x => (x.CharacterId, x.Character, x.ListingId, x.Item,
             x.TotalPrice, x.ObservedAt, x.Raw, x.PartiallySold, x.PartialSoldQuantity));
         if (salesSignature?.SequenceEqual(nextSalesSignature) != true)
         {
+            history = scoped.OrderByDescending(x => x.ObservedInstant).ToList();
             var old = sales.SelectedItem as Sale;
             salesSignature = nextSalesSignature.ToArray();
             sales.ItemsSource = history;
